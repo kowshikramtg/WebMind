@@ -60,12 +60,24 @@ class Retriever:
         self.reranker = reranker
         self.last_timing_ms: float = 0.0
 
+    def configured_source_ids(self, tenant_id: str) -> set[str]:
+        """Sources currently configured for ``tenant_id``. Indexed content of any other source (removed
+        from configuration, or moved to another tenant) is never served; it stays on disk, so re-adding
+        the source restores it without a re-sync."""
+        return {s.id for s in self.cfg.sources if self.cfg.tenant_of(s) == tenant_id}
+
     def accessible_resource_ids(self, principal: Principal) -> list[str]:
-        """Resources in the principal's tenant whose access rule admits the principal."""
+        """Active resources of the principal's tenant, from currently configured sources, whose access
+        rule admits the principal. Every retrieval path is pre-filtered by this list."""
+        sources = self.configured_source_ids(principal.tenant_id)
+        if not sources:
+            return []
         with self.db.engine.connect() as conn:
             rows = conn.execute(
                 select(Resource.id, Resource.access).where(
-                    Resource.tenant_id == principal.tenant_id, Resource.status == "active"
+                    Resource.tenant_id == principal.tenant_id,
+                    Resource.status == "active",
+                    Resource.connector_id.in_(sources),
                 )
             ).all()
         return [rid for rid, access in rows if self.policy.can_access(principal, access, tenant_id=principal.tenant_id)]

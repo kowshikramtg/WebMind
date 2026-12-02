@@ -285,6 +285,12 @@ class WebsiteSourceConfig(_SourceBase):
     timeout_seconds: float = Field(default=20.0, gt=0)
     user_agent: str = "WebMindBot/0.1 (+self-hosted; https://github.com/kowshikramtg/WebMind)"
     headers: dict[str, str] = Field(default_factory=dict)
+    allow_private_network: bool | None = Field(
+        default=None,
+        description="Whether the crawler may connect to private, loopback or link-local addresses. Unset: "
+        "allowed only when `url` itself is localhost or a private IP literal; otherwise every connection must "
+        "go to a public address (protects against redirects and DNS answers pointing at internal services).",
+    )
 
     @field_validator("url")
     @classmethod

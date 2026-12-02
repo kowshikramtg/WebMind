@@ -59,11 +59,16 @@ def test_normalize_url():
 async def test_discovery_respects_scope_robots_and_noindex(tmp_path):
     site = FakeSite()
     cfg = config_from_dict(
-        {"database": {"url": f"sqlite:///{tmp_path / 'wm.db'}"}, "object_store": {"path": str(tmp_path / "obj")}}
+        {
+            "database": {"url": f"sqlite:///{tmp_path / 'wm.db'}"},
+            "object_store": {"path": str(tmp_path / "obj")},
+            # Retrieval only serves content of configured sources, so the crawled source is declared.
+            "sources": [_src().model_dump(mode="json")],
+        }
     )
     rt = WebMindRuntime(cfg)
     await rt.initialize()
-    src = _src()
+    src = cfg.source("docs")
     conn = WebsiteConnector(src, 1_000_000, client=_client(site))
     report = await rt.sync_engine.sync_source(src, connector=conn)
     fetched = {p for p, _ in site.requests}

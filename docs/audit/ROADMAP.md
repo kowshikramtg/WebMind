@@ -15,7 +15,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
 
 ## P0 — correctness and security
 
-### P0-1 Crawler redirect SSRF and header leak · LB · S
+### P0-1 Crawler redirect SSRF and header leak · LB · S — **done 2026-12-03** (uncommitted; SECURITY S1)
 - **Current:** off-site redirects are followed before rejection, and configured source headers are forwarded (SECURITY S1, reproduced).
 - **Rationale:** a crawled site can make WebMind call internal addresses and receive the source's credentials.
 - **Scope:**
@@ -53,6 +53,15 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
 - **Dependencies:** P1-1 (stores the policy hash).
 - **Acceptance:**
   - A security test reproduces the probe: no hits for excluded principals after re-sync, and after a restart with no sync.
+
+### P0-4 Source removal revokes indexed content · LB · S  *(added and done 2026-12-03, uncommitted)*
+- **Was:** deleting a source from configuration left its indexed documents retrievable (SECURITY S13, reproduced).
+- **Done:**
+  - Retrieval admits only resources of currently configured `(tenant, source)` pairs.
+  - Content is kept, so re-adding the source restores it.
+  - Start-up logs a warning.
+- **Acceptance (met):** `tests/security/test_source_removal.py` covers all retrieval paths, reversibility and a tenant move.
+- **Follow-up:** permanently purging hidden content belongs to P1-6.
 
 > **Sequencing note (2026-12-03):** the product definition in [docs/product](../product/IMPLEMENTATION_ROADMAP.md) adds
 > governance v2, a shared configuration engine, onboarding and four product surfaces. That document re-sequences

@@ -19,6 +19,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer). **LB
 | N5 | No claim mapping (IdP groups → roles) | fixed `roles_claim` / `attributes_claim` | Medium (integration friction) | G1 |
 | N6 | Audit lacks the deciding policy version/statement | `security/audit.py` | Medium (governance) | G2 |
 | N7 | No shared validate/plan/apply engine for UI and API; secrets as plain env only | `cli/main.py` doctor is CLI-only | Medium (product) | C1, C2 |
+| N9 | **Removing a source from configuration left its content retrievable** (found while verifying P0-3) | Reproduced: source deleted from `sources:`, restart, then anonymous search/chat/listing still returned it | **High, P0** | P0-4 (done) |
 | N8 | No config `version:` key | `WebMindConfig` | Low, but must exist **before** the schema is frozen by a release | C1 |
 
 ### 1.2 Disposition of every audit task
@@ -63,13 +64,14 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 **Goal:** every existing promise is actually true and safely upgradable, before anything new is built on it.
 
 **Progress (2026-12-03, uncommitted working tree):**
-- **Done:** P0-3.
-- **Remaining:** P0-1, P1-1, P0-2, G0 and C0.
+- **Done:** P0-3, P0-4 (new: source removal) and P0-1.
+- **Remaining:** P1-1, P0-2, G0 and C0.
 
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
 | **P0-3** (new, LB) | **Policy revocation for unchanged content.** Short-term fix ahead of G2: (a) the `not_modified` path recomputes `access` from current config; (b) on startup and config reload, compute a policy hash over sources/path rules; if it differs from the stored hash, recompute `access` for every resource of the affected sources **without fetching content**; (c) correct the misleading comment at `sync.py:329` | S | The reproduction (index public → restrict → re-sync without content change) returns no hits for anonymous users. The same applies after a restart with no sync at all. Covered by a new `security` test. Recompute of 10k resources completes in under 5 s on SQLite |
-| P0-1 | Crawler redirect SSRF + header leak | S | Audit acceptance criteria |
+| P0-1 | Crawler redirect SSRF + header leak · **done** | S | Audit acceptance criteria (met: `test_crawler_ssrf.py`) |
+| **P0-4** (new, LB) · **done** | Source removed from configuration: its indexed content is hidden from every retrieval path (kept on disk, restored by re-adding) | S | `test_source_removal.py` |
 | P1-1 | Alembic migrations, 0.1 baseline, `webmind migrate` | M | Audit acceptance criteria; also stores the policy hash table used by P0-3 |
 | P0-2 | Sync lease + stuck-job reaper | M | Audit acceptance criteria |
 | **G0** (new) | `webmind policy explain` on the **current** model: given roles/attributes/user and a resource URI or dataset/column, print the decision and the rule that decided it | S | Explains each persona/resource cell of the demo access matrix (`verify_access_matrix.py`) identically to the live API |

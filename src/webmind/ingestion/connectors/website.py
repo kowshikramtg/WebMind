@@ -6,19 +6,30 @@
 - Conditional requests (ETag / Last-Modified) avoid re-downloading unchanged pages; the
   stored outgoing links of unchanged pages keep discovery complete.
 - Response size limits and a per-request delay protect both sides.
+
+Network safety (SSRF): every request goes to the configured host only. Redirects are followed manually
+and each hop is validated *before* it is requested (same host, no https-to-http downgrade, at most
+``MAX_REDIRECTS``); robots/sitemap URLs pass the same check; configured ``headers`` are attached only to
+these validated requests. At connect time, :class:`GuardedNetworkBackend` resolves the host, refuses
+non-public addresses unless the source allows private networks, and connects to the validated IP itself
+(pinned), so a DNS answer cannot change between the check and the connection.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import re
+import socket
 import xml.etree.ElementTree as ET  # noqa: S405 - only parses sitemap XML; no entity expansion in stdlib
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
+import httpcore
 import httpx
 
 from webmind.core.config import WebsiteSourceConfig
@@ -41,20 +52,135 @@ def normalize_url(url: str) -> str:
     return p._replace(scheme=p.scheme.lower(), netloc=netloc, path=path, params="").geturl()
 
 
+MAX_REDIRECTS = 5
+_REDIRECTS = {301, 302, 303, 307, 308}
+
+Resolver = Callable[[str, int], Awaitable[list[str]]]
+
+
+class BlockedRequestError(httpx.HTTPError):
+    """A request the crawler refused to send (scope, redirect or network-address policy)."""
+
+
+async def _system_resolver(host: str, port: int) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(str(info[4][0]).split("%", 1)[0] for info in infos))
+
+
+def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    ip = ipaddress.ip_address(value)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def private_network_allowed(cfg: WebsiteSourceConfig) -> bool:
+    """Explicit ``allow_private_network``, else allowed only when the configured URL itself names
+    localhost or a non-public IP literal (an operator's explicit choice of an internal site)."""
+    if cfg.allow_private_network is not None:
+        return cfg.allow_private_network
+    host = (urlparse(cfg.url).hostname or "").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return not _ip(host).is_global
+    except ValueError:
+        return False  # a DNS name: it must resolve to public addresses
+
+
+class AddressPolicy:
+    def __init__(self, *, allow_private: bool) -> None:
+        self.allow_private = allow_private
+
+    def refusal(self, address: str) -> str | None:
+        """Why connecting to ``address`` is refused, or None when it is allowed."""
+        try:
+            ip = _ip(address)
+        except ValueError:
+            return "not an IP address"
+        if ip.is_unspecified or ip.is_multicast:
+            return "unspecified or multicast address"
+        if self.allow_private or ip.is_global:
+            return None
+        return "non-public address"
+
+
+class GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Resolves, validates and connects to the validated IP (pinned): no second DNS lookup happens."""
+
+    def __init__(
+        self, inner: httpcore.AsyncNetworkBackend, policy: AddressPolicy, resolver: Resolver | None = None
+    ) -> None:
+        self._inner = inner
+        self._policy = policy
+        self._resolve = resolver or _system_resolver
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):  # noqa: ANN001, ANN201
+        try:
+            addresses = await self._resolve(host, port)
+        except OSError as exc:
+            raise httpcore.ConnectError(f"cannot resolve {host}: {exc}") from exc
+        if not addresses:
+            raise httpcore.ConnectError(f"cannot resolve {host}")
+        for address in addresses:
+            why = self._policy.refusal(address)
+            if why:
+                hint = "" if self._policy.allow_private else " (set allow_private_network: true for an intranet site)"
+                raise httpcore.ConnectError(f"blocked: {host} resolves to {address}, a {why}{hint}")
+        error: Exception | None = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except httpcore.ConnectError as exc:
+                error = exc
+        assert error is not None
+        raise error
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):  # noqa: ANN001, ANN201
+        raise httpcore.ConnectError("blocked: unix sockets are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def guarded_client(cfg: WebsiteSourceConfig, resolver: Resolver | None = None) -> httpx.AsyncClient:
+    """HTTP client whose every connection passes :class:`GuardedNetworkBackend`.
+
+    Proxy environment variables are ignored (``trust_env=False``): through a proxy the destination
+    address could not be validated."""
+    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    pool = getattr(transport, "_pool", None)
+    inner = getattr(pool, "_network_backend", None)
+    if not isinstance(inner, httpcore.AsyncNetworkBackend):  # pragma: no cover - httpx internals changed
+        raise RuntimeError("cannot enforce the crawler network policy with this httpx version; refusing to crawl")
+    pool._network_backend = GuardedNetworkBackend(  # type: ignore[union-attr]
+        inner, AddressPolicy(allow_private=private_network_allowed(cfg)), resolver
+    )
+    return httpx.AsyncClient(timeout=cfg.timeout_seconds, follow_redirects=False, trust_env=False, transport=transport)
+
+
 class WebsiteConnector(SourceConnector):
     type = "website"
 
-    def __init__(self, cfg: WebsiteSourceConfig, max_bytes: int, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        cfg: WebsiteSourceConfig,
+        max_bytes: int,
+        client: httpx.AsyncClient | None = None,
+        *,
+        resolver: Resolver | None = None,
+    ) -> None:
         super().__init__(cfg.id)
         self.cfg = cfg
         self.max_bytes = max_bytes
         self.start = normalize_url(cfg.url)
         self.host = urlparse(self.start).netloc
-        self._client = client or httpx.AsyncClient(
-            timeout=cfg.timeout_seconds,
-            follow_redirects=True,
-            headers={"User-Agent": cfg.user_agent, **cfg.headers},
-        )
+        self.scheme = urlparse(self.start).scheme
+        # Source headers (often credentials) are never client defaults: they are attached per request,
+        # only after the request's URL has been validated (see ``_open``).
+        self._client = client or guarded_client(cfg, resolver)
         self._include = [re.compile(p) for p in cfg.include]
         self._exclude = [re.compile(p) for p in cfg.exclude]
         self._robots: RobotFileParser | None = None
@@ -83,13 +209,48 @@ class WebsiteConnector(SourceConnector):
             await asyncio.sleep(wait)
         self._last_request = loop.time()
 
+    def _check_target(self, url: str) -> None:
+        p = urlparse(url)
+        if p.scheme not in ("http", "https"):
+            raise BlockedRequestError(f"blocked: scheme '{p.scheme}' is not allowed")
+        if urlparse(normalize_url(url)).netloc != self.host:
+            raise BlockedRequestError(f"blocked: {p.netloc or url} is not the configured host")
+        if self.scheme == "https" and p.scheme != "https":
+            raise BlockedRequestError("blocked: https to http downgrade")
+
+    @contextlib.asynccontextmanager
+    async def _open(self, url: str, headers: dict[str, str] | None = None) -> AsyncIterator[httpx.Response]:
+        """GET ``url`` following at most MAX_REDIRECTS redirects; every hop is validated before it is sent."""
+        current = url
+        for _ in range(MAX_REDIRECTS + 1):
+            self._check_target(current)
+            request_headers = {"User-Agent": self.cfg.user_agent, **self.cfg.headers, **(headers or {})}
+            async with self._client.stream("GET", current, headers=request_headers, follow_redirects=False) as r:
+                location = r.headers.get("location")
+                if r.status_code in _REDIRECTS and location:
+                    current = urljoin(current, location)
+                    continue
+                yield r
+                return
+        raise BlockedRequestError(f"blocked: more than {MAX_REDIRECTS} redirects")
+
+    async def _read(self, url: str) -> tuple[int, bytes]:
+        """Small validated GET (robots.txt, sitemaps), bounded by ``max_bytes``."""
+        async with self._open(url) as r:
+            body = bytearray()
+            async for part in r.aiter_bytes():
+                body.extend(part)
+                if len(body) > self.max_bytes:
+                    return r.status_code, b""
+            return r.status_code, bytes(body)
+
     async def _load_robots(self) -> None:
         if not self.cfg.respect_robots_txt:
             return
         rp = RobotFileParser()
         try:
-            r = await self._client.get(urljoin(self.start, "/robots.txt"))
-            rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+            status, body = await self._read(urljoin(self.start, "/robots.txt"))
+            rp.parse(body.decode("utf-8", "replace").splitlines() if status == 200 else [])
         except httpx.HTTPError:
             rp.parse([])
         self._robots = rp
@@ -108,12 +269,12 @@ class WebsiteConnector(SourceConnector):
             seen.add(sm)
             try:
                 await self._throttle()
-                r = await self._client.get(sm)
-                if r.status_code != 200 or len(r.content) > self.max_bytes:
+                status, content = await self._read(sm)  # off-host sitemap URLs are refused here
+                if status != 200 or not content:
                     continue
-                if b"<!DOCTYPE" in r.content[:512] or b"<!ENTITY" in r.content:
+                if b"<!DOCTYPE" in content[:512] or b"<!ENTITY" in content:
                     continue  # refuse DTDs/entities outright
-                root = ET.fromstring(r.content)  # noqa: S314
+                root = ET.fromstring(content)  # noqa: S314
             except (httpx.HTTPError, ET.ParseError):
                 continue
             tag = root.tag.split("}")[-1]
@@ -134,7 +295,7 @@ class WebsiteConnector(SourceConnector):
         now = datetime.now(timezone.utc)
         await self._throttle()
         try:
-            async with self._client.stream("GET", url, headers=headers) as r:
+            async with self._open(url, headers) as r:
                 final = normalize_url(str(r.url))
                 if urlparse(final).netloc != self.host:
                     return FetchResult(status="error", uri=url, error="redirected off-site", fetched_at=now)

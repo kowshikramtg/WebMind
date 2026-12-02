@@ -41,7 +41,16 @@ tool to call, but cannot widen what the tool returns. This was confirmed by trac
 
 ### S1 — Crawler follows off-site redirects before rejecting them (blind SSRF + credential leak) — **High**
 
-**Status: reproduced.** `WebsiteConnector` creates its client with `follow_redirects=True` and
+> **Resolved 2026-12-03 (uncommitted working tree).**
+> - Redirects are followed manually, and every hop is validated before it is sent: same host, no https-to-http downgrade, at most 5 hops.
+> - Robots and sitemap URLs pass the same check.
+> - Source headers are attached only to validated requests.
+> - At connect time, a guarded network backend refuses non-public addresses unless `allow_private_network` permits them. It connects to the validated IP itself (pinned), so DNS rebinding cannot slip in between check and connect.
+> - Leaving `allow_private_network` unset keeps 0.1 crawls of `localhost` and private IP literals working.
+>
+> Tests: `tests/security/test_crawler_ssrf.py` (29; the 27 that exercise the fix all fail on the old code). The probe above now sends one request and returns `blocked: 169.254.169.254 is not the configured host`.
+
+**Original status: reproduced.** `WebsiteConnector` created its client with `follow_redirects=True` and
 `headers={"User-Agent": …, **cfg.headers}` (`connectors/website.py:53-57`). The off-site check runs only *after* the
 redirect chain completes (`website.py:138-140`).
 
@@ -218,6 +227,24 @@ deployments, but insufficient for hosted multi-tenant use.
 Related, lower severity: role inheritance applies to capabilities but not to access rules (`policy.py:can_access`
 compares raw token roles). It fails closed, so it is not a leak, but it makes hierarchies error-prone. Tracked as G2.
 
+### S13 — Removing a source from configuration did not revoke access to its indexed content — **High**
+
+*Found 2026-12-03 while verifying P0-3; resolved the same day (uncommitted working tree).*
+
+**Reproduced:** a source was indexed, then deleted from `sources:`, and the server restarted. Anonymous users still retrieved
+its documents through search, chat, streaming chat, navigation answers and `/v1/resources`. Retrieval filtered by tenant and
+status only (`Retriever.accessible_resource_ids`), never by whether the resource's source is still configured. The same
+gap let content of a source moved to another tenant stay visible in the old tenant.
+
+**Resolution:**
+- **Hide, don't delete.** `accessible_resource_ids`, the pre-filter behind every retrieval path, now admits only resources whose `(tenant, source)` pair is currently configured. `runtime.resource_chunks` applies the same check.
+- **Reversible.** Content stays on disk, so an accidental or temporary removal is undone by re-adding the source, with no re-sync and no data loss.
+- **Operator signal.** Start-up logs a warning naming each unconfigured source and its hidden resource count.
+
+**Tests:** `tests/security/test_source_removal.py` (5): every retrieval path for anonymous and admin principals; reversibility; a sync after removal; a tenant move; the warning.
+
+**Remaining:** a purge command for permanently removing hidden content is not implemented (P1-6 retention/erasure scope).
+
 ## 4. Areas checked with no finding
 
 - **SQL injection** through analytics filters, columns, group-by and order-by: no injection path found (all identifiers allow-listed, values bound).
@@ -231,8 +258,9 @@ compares raw token roles). It fails closed, so it is not a leak, but it makes hi
 
 | ID | Title | Severity | Roadmap |
 | --- | --- | --- | --- |
-| S1 | Crawler redirect SSRF + header leak | High | P0 |
+| S1 | Crawler redirect SSRF + header leak | High | P0-1 · **resolved 2026-12-03** |
 | S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0-3 · **resolved 2026-12-03** |
+| S13 | Source removal did not revoke indexed content (added 2026-12-03) | High | P0-4 · **resolved 2026-12-03** |
 | S5 | Unguarded concurrent syncs (index integrity) | Medium | P0 (multi-replica) / P1 |
 | S2 | Rate limiter per-process / proxy-naive | Medium | P1 |
 | S3 | No enforced retention / erasure | Medium | P1 |

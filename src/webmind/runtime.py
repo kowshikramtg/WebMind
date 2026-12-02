@@ -102,7 +102,28 @@ class WebMindRuntime:
                     s.add(Tenant(id=t, name=t))
         # Access-policy edits take effect on restart, before any request is served, even without a sync.
         self.sync_engine.ensure_access_current()
+        self._warn_unconfigured_sources()
         self._initialized = True
+
+    def _warn_unconfigured_sources(self) -> None:
+        """Indexed content of sources no longer configured (for their tenant) is hidden from every
+        retrieval path (see ``Retriever.accessible_resource_ids``); say so, since it still uses disk."""
+        configured = {(self.cfg.tenant_of(s), s.id) for s in self.cfg.sources}
+        with self.db.session() as s:
+            indexed = s.execute(
+                select(Resource.tenant_id, Resource.connector_id, func.count())
+                .where(Resource.status == "active")
+                .group_by(Resource.tenant_id, Resource.connector_id)
+            ).all()
+        for tenant, source_id, n in indexed:
+            if (tenant, source_id) not in configured:
+                log.warning(
+                    "source '%s' (tenant '%s') is not configured: its %d indexed resource(s) are hidden from "
+                    "retrieval and kept on disk; re-add the source to restore them",
+                    source_id,
+                    tenant,
+                    n,
+                )
 
     async def close(self) -> None:
         for comp in (self.llm, self.embedder):
@@ -214,6 +235,7 @@ class WebMindRuntime:
                 res is None
                 or res.status != "active"
                 or res.tenant_id != principal.tenant_id
+                or res.connector_id not in self.retriever.configured_source_ids(res.tenant_id)
                 or not self.policy.can_access(principal, res.access, tenant_id=res.tenant_id)
             ):
                 raise NotFoundError("resource not found")

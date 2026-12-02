@@ -56,11 +56,21 @@ sources:
     exclude: []              # regexes
     respect_robots_txt: true
     request_delay_seconds: 0.2
+    headers: {}              # sent only to this host, never to redirect targets elsewhere
+    allow_private_network:   # unset: allowed only if `url` is localhost or a private IP; true for intranet hostnames
     access: { visibility: public }
     path_rules: []           # first match wins: { pattern: <regex>, access: {...} }
     sync: { interval_minutes: 60 }
     webhook_secret: ${HOOK_SECRET}
 ```
+
+**Crawler network safety.**
+- **Scope:** the crawler only ever requests the configured host. Redirects are validated hop by hop (same host, no https-to-http downgrade, at most 5).
+- **Address policy:** every connection must go to a public IP address, unless `url` itself is `localhost` or a private IP literal, or `allow_private_network: true` is set. Set the flag for intranet hostnames such as `wiki.corp`.
+- **Proxies:** HTTP(S) proxy environment variables are ignored by the crawler.
+
+Removing a source from `sources:` hides its already-indexed content from every retrieval path immediately (after restart).
+The data stays on disk, so re-adding the source restores it without a re-sync.
 
 `filesystem` sources take `path`, `patterns` (globs), `exclude`, and `base_url` (public URL for
 citation links). Hidden files and anything resolving outside `path` are skipped.
