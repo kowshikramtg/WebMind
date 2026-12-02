@@ -11,7 +11,7 @@ directory.
 | --- | --- |
 | `app` | `name`, `environment` (`development`/`staging`/`production`/`test`), `default_tenant` |
 | `server` | `host`, `port`, `cors_origins`, `admin_api_key`, `rate_limit_per_minute` (0 = off), `max_query_chars`, `serve_widget` |
-| `database` | `url` — `sqlite:///...` or `postgresql+psycopg://...` (metadata, keyword index, default vectors) |
+| `database` | `url` — `sqlite:///...` or `postgresql+psycopg://...` (metadata, keyword index, default vectors); `auto_migrate` (default `false`): apply pending schema migrations at start-up instead of refusing to start (see [deployment](deployment.md#database-schema-and-upgrades)) |
 | `vector_store` | `provider`: `database` (exact search, small/medium sites) or `pgvector` (needs PostgreSQL) |
 | `object_store` | `provider: local`, `path` (originals, normalized text, exports) |
 | `llm` | `provider`: `none` / `ollama` / `openai` (any OpenAI-compatible endpoint) / `anthropic`; `model`, `base_url`, `api_key`, `max_tokens`, `timeout_seconds`, `use_for_planning`; Anthropic only: `effort`, `refusal_fallback` |

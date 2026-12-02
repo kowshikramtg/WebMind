@@ -75,7 +75,7 @@ class WebMindRuntime:
     async def initialize(self) -> None:
         if self._initialized:
             return
-        self.db.create_schema()
+        self.db.prepare_schema(auto_migrate=self.cfg.database.auto_migrate)
         try:
             dims = self.embedder.dimensions
         except Exception:

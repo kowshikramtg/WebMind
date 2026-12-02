@@ -26,7 +26,8 @@ code exists but was not exercised in the author's environment.
 | CLI (init/serve/doctor/index/sync/connectors/token/ask/eval) | Done, tested |
 | Docker image / Compose | Written, **not built here** (no Docker available); CI builds the image |
 | Telemetry (OpenTelemetry), Celery/Redis jobs, S3 storage, OpenSearch, Debezium CDC | **Not implemented**: sync uses an in-process scheduler, webhooks and CLI. The config reserves the telemetry section but it does nothing. |
-| PostgreSQL RLS, schema migrations, load testing, groundedness eval | **Not implemented** |
+| Schema migrations (Alembic, `webmind migrate`, 0.1 adoption) | Done; tested on SQLite with a real 0.1 database (`tests/integration/test_migrations.py`); PostgreSQL migration tests run in CI only |
+| PostgreSQL RLS, load testing, groundedness eval | **Not implemented** |
 | Natural-language understanding without an LLM | Rule-based: covers common phrasing in English (dates, grouping, metrics, follow-ups); unusual phrasing needs an LLM planner |
 
 Retrieval quality with the built-in hashing embedder is lexical; see

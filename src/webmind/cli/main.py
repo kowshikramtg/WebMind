@@ -265,6 +265,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except WebMindError as exc:
             bad(f"runtime: {exc}")
             return
+        from webmind.storage.migrate import schema_status
+
+        try:
+            schema = schema_status(rt.db)
+        except Exception as exc:
+            bad(f"metadata database unreachable: {type(exc).__name__}: {exc}")
+            await rt.close()
+            return
+        if schema.state == "current":
+            ok(f"database schema up to date ({schema.current})")
+        elif schema.state in ("empty", "unversioned"):
+            ok(f"database schema: {schema.summary()}")
+        elif schema.state == "outdated" and cfg.database.auto_migrate:
+            warn(f"database schema {schema.summary()}; database.auto_migrate will apply them at start-up")
+        else:
+            hint = "; back up the database, then run `webmind migrate`" if schema.state == "outdated" else ""
+            bad(f"database schema {schema.summary()}{hint}")
+            await rt.close()
+            return
         try:
             await rt.initialize()
             ok(f"metadata database reachable ({rt.db.dialect})")
@@ -325,6 +344,47 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     asyncio.run(checks())
     print(f"\n{problems} problem(s), {warnings} warning(s)")
     return 1 if problems else 0
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """Show or bring the metadata database schema up to date. Exit codes: 0 ok / up to date,
+    1 error (failed, newer or unrecognized schema), 2 (--status only) action needed."""
+    from webmind.storage import migrate as m
+    from webmind.storage.database import Database
+
+    cfg = _load(args)
+    db = Database(cfg.database.url, base_dir=cfg.base_dir)
+    try:
+        status = m.schema_status(db)
+        print(f"database  {db.display_url}")
+        print(f"schema    {status.summary()}")
+        if args.sql:
+            start = {"outdated": status.current, "unversioned": m.BASELINE_REVISION}.get(status.state)
+            if status.state in ("current", "newer", "incompatible") or (
+                status.state == "unversioned" and not status.pending
+            ):
+                print("-- no SQL to run")
+                return 0 if status.state in ("current", "unversioned") else 1
+            print(m.render_sql(db.engine.url.render_as_string(hide_password=True), from_revision=start))
+            return 0
+        if args.status:
+            return 0 if status.state == "current" else 1 if status.state in ("newer", "incompatible") else 2
+        if status.state in ("newer", "incompatible"):
+            print(f"error: {status.detail}", file=sys.stderr)
+            return 1
+        if status.state == "current":
+            print("result    nothing to do")
+            return 0
+        report = m.migrate(db, backup=not args.no_backup)
+        for line in m.describe(report):
+            print(f"result    {line}")
+        print(f"schema    {report.after.summary()}")
+        return 0
+    except m.DatabaseSchemaError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        db.dispose()
 
 
 def cmd_connectors(args: argparse.Namespace) -> int:
@@ -463,6 +523,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = with_config(sub.add_parser("doctor", help="validate configuration and connectivity"))
     sp.set_defaults(func=cmd_doctor)
+
+    sp = with_config(sub.add_parser("migrate", help="show or upgrade the database schema"))
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="report the schema state only (exit 2 if action needed)")
+    mode.add_argument("--sql", action="store_true", help="print the SQL pending migrations would run; apply nothing")
+    sp.add_argument("--no-backup", action="store_true", help="skip the SQLite backup copy taken before upgrades")
+    sp.set_defaults(func=cmd_migrate)
 
     sp = with_config(sub.add_parser("index", help="ingest sources (initial or full re-index)"))
     sp.add_argument("--source")

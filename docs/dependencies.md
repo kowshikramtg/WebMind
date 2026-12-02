@@ -7,6 +7,7 @@ imported lazily.
 | --- | --- | --- | --- |
 | fastapi, uvicorn, pydantic, httpx | API, validation, HTTP | core | MIT / BSD-3 / MIT / BSD-3 |
 | sqlalchemy | database access | core | MIT |
+| alembic (with Mako, MarkupSafe) | schema migrations | core | MIT / MIT / BSD-3 |
 | pyyaml, beautifulsoup4, zstandard, pyjwt | config, HTML, compression, tokens | core | MIT / MIT / BSD-3 / MIT |
 | pypdf, python-docx, openpyxl, reportlab | PDF/DOCX parsing, XLSX/PDF export | `pdf`, `docx`, `xlsx`, `reports` | BSD-3 / MIT / MIT / BSD-3 |
 | psycopg | PostgreSQL | `postgres` | **LGPL-3.0** (dynamic linking; fine for most uses, review for yours) |

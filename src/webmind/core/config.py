@@ -49,6 +49,12 @@ class ServerConfig(_Model):
 class DatabaseConfig(_Model):
     url: str = "sqlite:///./data/webmind.db"
     echo: bool = False
+    auto_migrate: bool = Field(
+        default=False,
+        description="Apply pending schema migrations at start-up. Off by default: an outdated database makes "
+        "start-up stop with instructions to back up and run `webmind migrate`. A new (empty) database is always "
+        "created, and a 0.1 database is adopted without changing data, regardless of this setting.",
+    )
 
 
 class VectorStoreConfig(_Model):

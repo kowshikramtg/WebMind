@@ -58,7 +58,7 @@ Test distribution: security 45 (3 files) · unit 74 · integration 38 · retriev
 | `telemetry` config section | **Planned** (no-op) | `TelemetryConfig` is read only by `doctor` (`cli/main.py:318`) |
 | `retention.audit_days` | **Planned** (no-op) | Declared in `RetentionConfig`; `AuditLog.purge()` (`security/audit.py:61`) has **no caller** |
 | `retention.keep_versions`, `export_ttl_minutes` | Verified | `ingestion/sync.py:_apply_retention`, `exports.purge_expired` (runs on each export create) |
-| Schema migrations | **Missing** | `storage/database.py:75` uses `Base.metadata.create_all`; no Alembic, no schema version |
+| Schema migrations | **Missing** at audit time; *implemented 2026-12-03 (P1-1, uncommitted)* | `storage/database.py:75` uses `Base.metadata.create_all`; no Alembic, no schema version |
 
 ### 3.2 Providers
 

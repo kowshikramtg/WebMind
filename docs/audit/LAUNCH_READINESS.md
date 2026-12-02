@@ -39,7 +39,7 @@ A 404 does not guarantee availability: PyPI can block names that are too similar
 | # | Blocker | Why it blocks | Roadmap |
 | --- | --- | --- | --- |
 | B1 | Crawler redirect SSRF + header leak | Shipping a known High finding in the default connector | P0-1 · **resolved 2026-12-03** (uncommitted) |
-| B2 | No schema migrations | The first upgrade after launch breaks or forces re-indexing for every user | P1-1 |
+| B2 | No schema migrations | The first upgrade after launch breaks or forces re-indexing for every user | P1-1 · **resolved 2026-12-03** (uncommitted; PostgreSQL path CI-only) |
 | B3 | Unguarded concurrent syncs | Index corruption risk under webhook + scheduler + admin, certain with replicas | P0-2 |
 | B4 | npm name/scope unresolved | Cannot publish the React SDK under the documented name | P1-2 |
 | B5 | No release workflow / provenance | Manual uploads from a laptop are unreproducible and unauditable | P1-2 |
@@ -80,13 +80,13 @@ release can drop them if the README states that scope plainly and commits to the
 - [ ] Type checking (mypy/pyright) on the public API modules
 - [ ] Coverage measured and floored
 - [ ] `openapi.json` snapshot test (API contract change review)
-- [ ] Migration upgrade test from a 0.1 database (SQLite + PostgreSQL)
+- [x] Migration upgrade test from a 0.1 database: SQLite done with a real 0.1 database. The PostgreSQL test exists but runs in CI only
 - [ ] React SDK browser interaction test (currently SSR-only)
 
 ### Documentation
 - [ ] README install section switched to registry installs only *after* publication (`tests/unit/test_readme.py` currently asserts the opposite and must be updated in the same change)
 - [ ] `docs/privacy.md`: what is stored (questions, audit, metrics, exports), where, for how long, and how to erase it
-- [ ] Upgrade guide (`webmind migrate`), backup guide
+- [x] Upgrade guide (`webmind migrate`): `docs/deployment.md#database-schema-and-upgrades`. A full backup/restore CLI is still open (P2-16)
 - [ ] Production deployment guide: reverse proxy + `--proxy-headers`, `audience` set, admin key handling, PostgreSQL + pgvector recommendation above ~50k chunks, one scheduler leader
 - [ ] Supported-versions and security-support policy in `SECURITY.md`
 - [ ] `docs/status.md` refreshed (add S1, retention no-op, metrics growth)

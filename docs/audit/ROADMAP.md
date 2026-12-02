@@ -70,7 +70,15 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
 
 ## P1 — product completeness and reliability
 
-### P1-1 Schema migrations (Alembic) · LB · M
+### P1-1 Schema migrations (Alembic) · LB · M — **done 2026-12-03** (uncommitted)
+> **Delivered:**
+> - Baseline `0001_baseline`, frozen to the 0.1 schema, including the keyword index.
+> - Verified, data-preserving adoption of unversioned 0.1 databases.
+> - `webmind migrate [--status|--sql|--no-backup]`.
+> - Start-up refuses outdated, newer and unrecognized schemas. `database.auto_migrate: true` replaces the planned `--auto-migrate` flag, so it also covers `ask`/`index`/`doctor`.
+> - Atomic, locked upgrades with an automatic SQLite backup and a keyword-index invariant check.
+>
+> **Evidence:** `tests/integration/test_migrations.py` (15 SQLite tests, plus 2 PostgreSQL tests that run in CI only). They use a real 0.1 database produced by the committed 0.1 code, and include a hard-killed migration process. **Not yet met:** running the PostgreSQL upgrade test against a real server (CI-only; not run locally).
 - **Current:** `create_all` only.
 - **Rationale:** without migrations, the first post-launch release strands every user's data.
 - **Scope:**

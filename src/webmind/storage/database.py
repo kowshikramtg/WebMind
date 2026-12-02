@@ -1,4 +1,4 @@
-"""Metadata database runtime (engine, sessions, schema bootstrap)."""
+"""Metadata database runtime (engine, sessions, schema management via ``webmind.storage.migrate``)."""
 
 from __future__ import annotations
 
@@ -11,26 +11,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from webmind.core.errors import ConfigurationError
-from webmind.storage.models import Base, IndexSetting
-
-_SQLITE_FTS_DDL = [
-    """CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-        content, chunk_id UNINDEXED, tokenize = 'porter unicode61')""",
-    """CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN
-        INSERT INTO chunks_fts(content, chunk_id) VALUES (
-            coalesce((SELECT title FROM resources WHERE id = new.resource_id), '') || ' ' ||
-            coalesce(new.heading, '') || ' ' || new.text, new.id);
-       END""",
-    """CREATE TRIGGER IF NOT EXISTS chunks_fts_ad AFTER DELETE ON chunks BEGIN
-        DELETE FROM chunks_fts WHERE chunk_id = old.id;
-       END""",
-]
-
-_POSTGRES_FTS_DDL = [
-    """ALTER TABLE chunks ADD COLUMN IF NOT EXISTS tsv tsvector
-       GENERATED ALWAYS AS (to_tsvector('english', coalesce(heading, '') || ' ' || text)) STORED""",
-    "CREATE INDEX IF NOT EXISTS ix_chunks_tsv ON chunks USING GIN (tsv)",
-]
+from webmind.storage.models import IndexSetting
 
 
 def _resolve_sqlite_url(url: str, base_dir: str | Path) -> str:
@@ -59,8 +40,12 @@ class Database:
         else:
             kwargs["pool_pre_ping"] = True
         self.engine: Engine = create_engine(url, **kwargs)
+        self.sqlite_path: Path | None = None
         if backend == "sqlite":
             event.listen(self.engine, "connect", self._sqlite_pragmas)
+            database = make_url(url).database
+            if database and database != ":memory:" and not database.startswith("file:"):
+                self.sqlite_path = Path(database)
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     @staticmethod
@@ -71,12 +56,46 @@ class Database:
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.close()
 
+    @property
+    def display_url(self) -> str:
+        """Human-readable location (password hidden; SQLite shown as its plain file path)."""
+        if self.sqlite_path is not None:
+            return f"sqlite:///{self.sqlite_path}"
+        return self.engine.url.render_as_string(hide_password=True)
+
+    def prepare_schema(self, *, auto_migrate: bool = False) -> None:
+        """Start-up schema check: create a new database's schema, adopt a 0.1 database, refuse anything
+        else that would need a migration unless ``auto_migrate`` (see :mod:`webmind.storage.migrate`)."""
+        from webmind.storage.migrate import ensure_schema
+
+        ensure_schema(self, auto_migrate=auto_migrate)
+
     def create_schema(self) -> None:
-        Base.metadata.create_all(self.engine)
-        with self.engine.begin() as conn:
-            ddl = _SQLITE_FTS_DDL if self.dialect == "sqlite" else _POSTGRES_FTS_DDL
-            for stmt in ddl:
-                conn.execute(text(stmt))
+        """Backward-compatible alias of :meth:`prepare_schema` (never applies pending migrations)."""
+        self.prepare_schema(auto_migrate=False)
+
+    def migration_engine(self) -> tuple[Engine, bool]:
+        """Engine for schema changes, and whether the caller must dispose of it.
+
+        pysqlite does not wrap DDL in a transaction by default, so file-based SQLite gets a dedicated engine
+        that issues ``BEGIN IMMEDIATE``: migrations become atomic and take the write lock up front."""
+        if self.sqlite_path is None:
+            return self.engine, False
+        engine = create_engine(self.engine.url, connect_args={"timeout": 30})
+
+        @event.listens_for(engine, "connect")
+        def _manual_transactions(dbapi_conn, _record) -> None:  # noqa: ANN001
+            dbapi_conn.isolation_level = None
+            # Table rebuilds (Alembic batch mode) rename a copy into place; modern SQLite would re-validate
+            # triggers that reference the table mid-rebuild and fail. Foreign keys stay OFF (the default on
+            # this engine), so dropping the old copy never cascades into child rows.
+            dbapi_conn.execute("PRAGMA legacy_alter_table=ON")
+
+        @event.listens_for(engine, "begin")
+        def _begin_immediate(conn) -> None:  # noqa: ANN001
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+        return engine, True
 
     def check_fts(self) -> bool:
         try:

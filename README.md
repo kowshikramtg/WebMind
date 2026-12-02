@@ -376,7 +376,7 @@ Alpha. Implemented and covered by **156 Python tests and 35 JavaScript tests**, 
 real-browser verification of the widget in headless Chrome. Be aware of:
 
 - **Not published** to PyPI or npm; no stable API guarantee before 1.0.
-- **Not production-hardened**: no load testing, in-process rate limiting and scheduler, no schema migrations, no
+- **Not production-hardened**: no load testing, in-process rate limiting and scheduler, no
   PostgreSQL row-level security, no OpenTelemetry (the setting exists but does nothing), single-process assumptions.
 - **Live-service coverage is partial**: Ollama and the OpenAI/Anthropic adapters are tested against mocks, with Ollama also
   exercised in the demo. The Docker image and Compose file are written but were not built in the author's environment (CI builds them).

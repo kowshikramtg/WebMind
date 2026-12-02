@@ -44,11 +44,46 @@ built or run on the author's development machine for 0.1.0, which had no Docker.
   and the object store directory. The index can always be rebuilt from sources with
   `webmind index --rebuild`, but conversation history, audit events and retained
   historical versions cannot.
-- **Upgrades:** pin versions; read the changelog; run `webmind doctor` after upgrading.
-  Schema creation is additive (`create_all`); 0.x releases have no migration tool yet.
+- **Upgrades:** pin versions, read the changelog, then use the procedure below.
 - **Single process:** rate limiting and the sync scheduler are in-process. With several
   replicas, enable `scheduler` on only one, and apply rate limits at your proxy.
 - **Observability:** logs go to stdout (`webmind.audit` records security decisions); query
   latency is stored in `query_metrics`. No telemetry leaves your infrastructure.
 - **Reverse proxy:** `webmind serve --proxy-headers` with `FORWARDED_ALLOW_IPS` set to the
   proxy address; disable response buffering for `/v1/chat/stream`.
+
+## Database schema and upgrades
+
+The metadata schema is versioned with Alembic migrations that ship inside the `webmind` package. Use
+`webmind migrate`; there is no `alembic.ini`, and the `alembic` command is not needed.
+
+```bash
+webmind migrate --status    # report only; exit 0 up to date, 2 action needed, 1 error
+webmind migrate --sql       # print the SQL pending migrations would run (review with your DBA); applies nothing
+webmind migrate             # apply: one transaction, all pending revisions or none
+```
+
+**What start-up (`serve`, `index`, `ask`, ...) does on its own:**
+
+| Database state | Start-up behavior |
+| --- | --- |
+| New / empty | Creates the schema (nothing to lose) |
+| WebMind 0.1, no migration history | Verifies every 0.1 table, column and the keyword index, then records it at the baseline revision. Only the `alembic_version` bookkeeping row is written; no table or row changes |
+| Up to date | Nothing |
+| Outdated (newer WebMind installed) | **Refuses to start** with instructions, unless `database.auto_migrate: true` |
+| Written by a newer WebMind | Refuses to start; upgrade WebMind or restore a backup |
+| Tables that match no known WebMind schema | Refuses to start; changes nothing |
+
+**Upgrade procedure:**
+1. Stop WebMind.
+2. Install the new version.
+3. Run `webmind migrate --status` and `webmind migrate --sql`.
+4. Back up, then run `webmind migrate`.
+5. Start WebMind and run `webmind doctor`.
+
+**Safety properties:**
+- **Backups:** for a file-based SQLite database with pending migrations, `webmind migrate` first writes a copy next to it (`webmind.db.<revision>.<UTC time>.bak`, via the SQLite backup API). `--no-backup` skips it. On PostgreSQL, take a `pg_dump` yourself.
+- **Atomic:** migrations run in one transaction holding a lock (SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory lock). A failure or a killed process leaves the database exactly as it was, and concurrent `migrate` runs wait for each other.
+- **Keyword index check:** after migrating, WebMind verifies the keyword-index objects still exist (the SQLite FTS table and triggers, or the PostgreSQL `tsv` column). Otherwise it rolls the migration back.
+- **No downgrades:** downgrading below the baseline is refused, because it would drop all data. To go back, restore a backup.
+- **pgvector table:** `webmind_vectors` is sized from the configured embedding model and created by the vector store at start-up. It is a rebuildable index outside the migration history.
