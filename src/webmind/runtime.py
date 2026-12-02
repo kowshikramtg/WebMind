@@ -27,6 +27,7 @@ from webmind.security.audit import AuditLogger
 from webmind.security.identity import IdentityVerifier
 from webmind.security.policy import PolicyEngine
 from webmind.storage.database import Database
+from webmind.storage.leases import sync_lease_name
 from webmind.storage.models import Chunk, Resource, SyncJob, Tenant
 from webmind.storage.object_store import ContentStore, LocalObjectStore
 from webmind.storage.search import DatabaseVectorStore, PgVectorStore, VectorStore, keyword_index_for
@@ -103,6 +104,9 @@ class WebMindRuntime:
         # Access-policy edits take effect on restart, before any request is served, even without a sync.
         self.sync_engine.ensure_access_current()
         self._warn_unconfigured_sources()
+        # Jobs left "running" by a crashed or killed process (their lease expired) are marked abandoned;
+        # jobs of live, heartbeating syncs in other processes are untouched.
+        self.sync_engine.leases.recover_abandoned_jobs()
         self._initialized = True
 
     def _warn_unconfigured_sources(self) -> None:
@@ -143,14 +147,26 @@ class WebMindRuntime:
         trigger: str = "manual",
         rebuild: bool = False,
         uris: list[str] | None = None,
+        wait_seconds: float = 0.0,
+        skip_if_synced_within: float | None = None,
     ) -> list[SyncReport]:
+        """Sync sources, each under its database lease (see ``SyncEngine.sync_source``)."""
         await self.initialize()
         if not self.cfg.sources:
             raise ConfigurationError("no sources configured")
         sources = [self.cfg.source(source_id)] if source_id else list(self.cfg.sources)
         reports = []
         for src in sources:
-            reports.append(await self.sync_engine.sync_source(src, trigger=trigger, rebuild=rebuild, uris=uris))
+            reports.append(
+                await self.sync_engine.sync_source(
+                    src,
+                    trigger=trigger,
+                    rebuild=rebuild,
+                    uris=uris,
+                    wait_seconds=wait_seconds,
+                    skip_if_synced_within=skip_if_synced_within,
+                )
+            )
         if rebuild:
             self.db.set_setting("embedding_model", self.embedder.model_id)
             self.needs_reindex = False
@@ -178,10 +194,22 @@ class WebMindRuntime:
                 job = s.execute(
                     select(SyncJob).where(SyncJob.connector_id == src.id).order_by(SyncJob.started_at.desc()).limit(1)
                 ).scalar_one_or_none()
+                holder = self.sync_engine.leases.holder(sync_lease_name(tenant_id, src.id))
+                running = (
+                    {
+                        "job_id": holder.job_id,
+                        "since": holder.acquired_at.isoformat() if holder.acquired_at else None,
+                        "heartbeat_at": holder.heartbeat_at.isoformat() if holder.heartbeat_at else None,
+                        "lease_expires_at": holder.expires_at.isoformat() if holder.expires_at else None,
+                    }
+                    if holder is not None and holder.live()
+                    else None
+                )
                 sources.append(
                     {
                         "id": src.id,
                         "type": src.type,
+                        "running": running,
                         "last_job": None
                         if job is None
                         else {

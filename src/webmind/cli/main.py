@@ -188,6 +188,10 @@ def _print_reports(reports: list[Any]) -> int:
     failed = 0
     for r in reports:
         d = r.as_dict()
+        if d["status"] == "skipped":
+            print(f"[{d['source_id']}] skipped: {d.get('skipped_reason') or 'not run'}")
+            failed += 1  # the requested sync did not happen
+            continue
         print(
             f"[{d['source_id']}] {d['status']}: discovered={d['discovered']} new={d['new']} changed={d['changed']} "
             f"unchanged={d['unchanged']} not_modified={d['not_modified']} deleted={d['deleted']} "
@@ -199,6 +203,11 @@ def _print_reports(reports: list[Any]) -> int:
     return 1 if failed else 0
 
 
+def _wait(args: argparse.Namespace, rt: Any) -> float:
+    """Seconds to wait for a sync of the same source running elsewhere (default: synchronization.lease_wait_seconds)."""
+    return rt.cfg.synchronization.lease_wait_seconds if args.wait is None else args.wait
+
+
 def cmd_index(args: argparse.Namespace) -> int:
     async def run() -> int:
         rt = _runtime(args)
@@ -208,7 +217,9 @@ def cmd_index(args: argparse.Namespace) -> int:
                 n = await rt.reembed()
                 print(f"re-embedded {n} chunks with {rt.embedder.model_id}")
                 return 0
-            return _print_reports(await rt.sync(args.source, trigger="cli", rebuild=args.rebuild))
+            return _print_reports(
+                await rt.sync(args.source, trigger="cli", rebuild=args.rebuild, wait_seconds=_wait(args, rt))
+            )
         finally:
             await rt.close()
 
@@ -219,7 +230,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
     async def run() -> int:
         rt = _runtime(args)
         try:
-            return _print_reports(await rt.sync(args.source, trigger="cli", uris=args.uri or None))
+            return _print_reports(
+                await rt.sync(args.source, trigger="cli", uris=args.uri or None, wait_seconds=_wait(args, rt))
+            )
         finally:
             await rt.close()
 
@@ -535,11 +548,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--source")
     sp.add_argument("--rebuild", action="store_true", help="reprocess every resource even if unchanged")
     sp.add_argument("--reembed", action="store_true", help="re-embed existing chunks with the current model")
+    sp.add_argument("--wait", type=float, help="seconds to wait if the source is already syncing elsewhere")
     sp.set_defaults(func=cmd_index)
 
     sp = with_config(sub.add_parser("sync", help="incremental synchronization"))
     sp.add_argument("--source")
     sp.add_argument("--uri", action="append", help="sync only these resource URIs (repeatable)")
+    sp.add_argument("--wait", type=float, help="seconds to wait if the source is already syncing elsewhere")
     sp.set_defaults(func=cmd_sync)
 
     sp = with_config(sub.add_parser("connectors", help="list or add sources"))

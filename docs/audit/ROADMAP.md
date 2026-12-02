@@ -29,7 +29,15 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
   - A security test asserts a private-IP URL is refused by default and allowed only with the flag.
   - Existing crawler tests pass.
 
-### P0-2 Exclusive sync per source · LB · M
+### P0-2 Exclusive sync per source · LB · M — **done 2026-12-03**
+> **Delivered:**
+> - Migration `0002_sync_leases`.
+> - `webmind.storage.leases` (atomic acquire, heartbeat thread, fencing generation, owner-only job completion).
+> - Abandoned-job recovery at start-up and before each sync.
+> - Scheduler leader lease, plus a due re-check under the source lease.
+> - Webhook, admin and CLI syncs wait (`lease_wait_seconds`, `--wait`).
+>
+> **Acceptance:** met on SQLite: concurrent syncs run once; one scheduled job per interval across runtimes; a killed process leaves no permanent lock or `running` job. PostgreSQL variants exist and run in CI only (not executed locally: no PostgreSQL available).
 - **Current:** admin, webhook and scheduler syncs can run concurrently on one source (S5). Jobs stuck in `running` are never reaped.
 - **Rationale:** concurrent syncs threaten index integrity, and they become certain with more than one replica plus `scheduler: true`.
 - **Scope:**

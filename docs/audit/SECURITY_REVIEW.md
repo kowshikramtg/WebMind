@@ -117,6 +117,14 @@ host apps would need the key: any holder can mint tokens for any tenant. Other g
 
 ### S5 — Concurrent syncs of the same source are unguarded — **Medium (integrity)**
 
+> **Resolved 2026-12-03 (P0-2).**
+> - Every sync holds a database lease per source: atomic conditional acquisition, a heartbeat thread, and a generation fencing token.
+> - Only the lease owner completes its job, and a sync that loses its lease stops.
+> - Expired leases free crashed syncs, and their jobs are marked `abandoned`.
+> - A leader lease elects one scheduler.
+>
+> Before the fix: two processes syncing one source both ran and split the work (two `succeeded` jobs). After: one runs, one reports `skipped`. Tests: `tests/integration/test_sync_leases.py` (18 on SQLite, with threads and OS processes; 9 PostgreSQL variants run in CI only).
+
 Admin sync, webhook sync and the scheduler can all start `rt.sync()` for the same source simultaneously
 (`api/app.py:334-345, 405`; `runtime.py:116`). Neither `SyncEngine.sync_source` nor the runtime holds a lock or a
 "running" check. With N API replicas and `scheduler: true`, every replica runs every scheduled sync.
@@ -261,7 +269,7 @@ gap let content of a source moved to another tenant stay visible in the old tena
 | S1 | Crawler redirect SSRF + header leak | High | P0-1 · **resolved 2026-12-03** |
 | S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0-3 · **resolved 2026-12-03** |
 | S13 | Source removal did not revoke indexed content (added 2026-12-03) | High | P0-4 · **resolved 2026-12-03** |
-| S5 | Unguarded concurrent syncs (index integrity) | Medium | P0 (multi-replica) / P1 |
+| S5 | Unguarded concurrent syncs (index integrity) | Medium | P0-2 · **resolved 2026-12-03** (P0-2) |
 | S2 | Rate limiter per-process / proxy-naive | Medium | P1 |
 | S3 | No enforced retention / erasure | Medium | P1 |
 | S4 | Single signing key, no JWKS/rotation/issuer binding | Medium | P1 |

@@ -29,6 +29,8 @@ from webmind.storage.database import Database
 from webmind.storage.models import Base
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "webmind_0_1.sql"
+HEAD = m._script(None).get_current_head()  # newest bundled revision
+TEST_REV = "9990_test"
 BASELINE_TABLES = {
     "tenants", "connectors", "resources", "resource_versions", "documents", "chunks", "embeddings",
     "embedding_cache", "index_settings", "sync_jobs", "conversations", "conversation_messages",
@@ -56,12 +58,16 @@ def snapshot(path: Path) -> dict[str, list]:
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
             "AND name NOT LIKE 'chunks_fts%' AND name != 'alembic_version' ORDER BY name"
         )
+        if r[0] in BASELINE_TABLES
     ]
     snap = {t: con.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall() for t in tables}  # noqa: S608
-    snap["__schema__"] = con.execute(
-        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version' "
-        "ORDER BY type, name"
-    ).fetchall()
+    snap["__schema__"] = [
+        row
+        for row in con.execute(
+            "SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        )
+        if row[3] in BASELINE_TABLES or row[3].startswith("chunks_fts")
+    ]
     snap["__fts__"] = con.execute(
         "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'admission OR scholarship' ORDER BY chunk_id"
     ).fetchall()
@@ -103,24 +109,24 @@ def db_at(path: Path) -> Database:
 
 
 def scripts_with(tmp_path: Path, upgrade_body: str) -> Path:
-    """A copy of the bundled migrations plus one extra revision ``0002_test`` after the baseline."""
+    """A copy of the bundled migrations plus one extra revision ``9990_test`` after the current head."""
     loc = tmp_path / "migrations"
     shutil.copytree(m.MIGRATIONS_DIR, loc, ignore=shutil.ignore_patterns("__pycache__"))
-    (loc / "versions" / "0002_test.py").write_text(
+    (loc / "versions" / f"{TEST_REV}.py").write_text(
         textwrap.dedent(
             """
             import sqlalchemy as sa
             from alembic import op
 
-            revision = "0002_test"
-            down_revision = "0001_baseline"
+            revision = "{test_rev}"
+            down_revision = "{head}"
             branch_labels = None
             depends_on = None
 
 
             def upgrade():
             """
-        )
+        ).format(test_rev=TEST_REV, head=HEAD)
         + textwrap.indent(textwrap.dedent(upgrade_body).strip(), "    ")
         + "\n",
         encoding="utf-8",
@@ -174,7 +180,7 @@ async def test_runtime_creates_a_fresh_database_at_head(tmp_path):
     rt = WebMindRuntime(cfg, llm=False, reranker=False)
     await rt.initialize()
     await rt.close()
-    assert revision(tmp_path / "data" / "webmind.db") == [m.BASELINE_REVISION]
+    assert revision(tmp_path / "data" / "webmind.db") == [HEAD]
 
 
 def test_postgresql_and_sqlite_sql_render_offline():
@@ -195,16 +201,24 @@ def test_existing_0_1_database_is_adopted_without_changing_any_data(tmp_path):
     before = snapshot(path)
     db = db_at(path)
     assert m.schema_status(db).state == "unversioned"
-    status = m.ensure_schema(db)  # what runtime start-up does
-    db.dispose()
-    assert status.state == "current" and revision(path) == [m.BASELINE_REVISION]
+    with pytest.raises(m.DatabaseSchemaError, match="pending migration"):
+        m.ensure_schema(db)  # what runtime start-up does: adopt, then refuse to apply later migrations
+    assert revision(path) == [m.BASELINE_REVISION]
     assert snapshot(path) == before  # every row, the schema and the FTS index are untouched
     assert not list(tmp_path.glob("*.bak"))  # adoption alone changes no data, so no backup is needed
+
+    report = m.migrate(db)  # the operator's explicit upgrade
+    db.dispose()
+    assert report.after.state == "current" and revision(path) == [HEAD] and report.backup is not None
+    assert snapshot(path) == before  # later migrations are additive: all 0.1 rows and schema unchanged
 
 
 async def test_adopted_0_1_database_serves_its_existing_index(demo_dir, demo_config):
     path = restore_0_1(demo_dir / "data" / "webmind.db")
     rows_before = snapshot(path)
+    upgrade = db_at(path)
+    m.migrate(upgrade)  # an operator upgrading a 0.1 install runs `webmind migrate` first
+    upgrade.dispose()
     rt = WebMindRuntime(demo_config)
     await rt.initialize()
     try:
@@ -232,8 +246,9 @@ def test_repeated_migrations_are_idempotent(tmp_path):
     third = m.migrate(db)
     db.dispose()
     assert first.adopted and not second.adopted and not third.adopted
+    assert tuple(first.applied) == m._chain(m._script(None), m.BASELINE_REVISION, HEAD)
     assert second.applied == third.applied == [] and m.describe(third) == ["nothing to do"]
-    assert revision(path) == [m.BASELINE_REVISION] and snapshot(path) == snap
+    assert revision(path) == [HEAD] and snapshot(path) == snap
 
 
 # ----------------------------------------------------------------------------------------- refusals
@@ -279,20 +294,20 @@ def test_unrecognized_unversioned_database_is_refused_and_untouched(tmp_path):
 def test_pending_migrations_are_never_applied_silently_at_startup(tmp_path):
     path = restore_0_1(tmp_path / "w.db")
     db = db_at(path)
-    m.migrate(db)  # adopt at baseline
+    m.migrate(db)  # adopt and bring to the bundled head
     before = snapshot(path)
     scripts = scripts_with(tmp_path, ADD_TABLE_AND_RECREATE_RESOURCES)
     status = m.schema_status(db, script_location=scripts)
-    assert status.state == "outdated" and status.pending == ("0002_test",)
+    assert status.state == "outdated" and status.pending == (TEST_REV,)
     with pytest.raises(m.DatabaseSchemaError, match="webmind migrate"):
         m.ensure_schema(db, script_location=scripts)  # default: refuse, do not touch
-    assert snapshot(path) == before and revision(path) == [m.BASELINE_REVISION]
+    assert snapshot(path) == before and revision(path) == [HEAD]
 
     after = m.ensure_schema(db, auto_migrate=True, script_location=scripts)  # explicit opt-in
     db.dispose()
-    assert after.state == "current" and revision(path) == ["0002_test"]
-    backups = list(tmp_path.glob("w.db.0001_baseline.*.bak"))
-    assert len(backups) == 1 and revision(backups[0]) == [m.BASELINE_REVISION]
+    assert after.state == "current" and revision(path) == [TEST_REV]
+    backups = list(tmp_path.glob(f"w.db.{HEAD}.*.bak"))
+    assert len(backups) == 1 and revision(backups[0]) == [HEAD]
     assert snapshot(backups[0]) == before  # the backup is a complete pre-upgrade copy
 
 
@@ -303,7 +318,7 @@ def test_upgrade_that_rebuilds_a_table_preserves_all_rows_and_dependents(tmp_pat
     db = db_at(path)
     report = m.migrate(db, script_location=scripts_with(tmp_path, ADD_TABLE_AND_RECREATE_RESOURCES))
     db.dispose()
-    assert report.adopted and report.applied == ["0002_test"] and report.backup is not None
+    assert report.adopted and report.applied[-1] == TEST_REV and report.backup is not None
     after = snapshot(path)
     assert [row[:-1] for row in after["resources"]] == before["resources"]  # same rows, plus the new column
     for table in BASELINE_TABLES - {"resources"}:
@@ -401,10 +416,10 @@ def test_cli_migrate_status_upgrade_rerun_and_refusal(tmp_path, capsys):
     assert cli(["migrate", "--status", "-c", str(config)]) == 2
     assert "without migration history" in capsys.readouterr().out
     assert cli(["migrate", "--sql", "-c", str(config)]) == 0
-    assert "no SQL to run" in capsys.readouterr().out
+    assert "CREATE TABLE sync_leases" in capsys.readouterr().out  # pending after adoption; nothing applied
     assert cli(["migrate", "-c", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "adopted the existing 0.1 database" in out and "up to date at 0001_baseline" in out
+    assert "adopted the existing 0.1 database" in out and f"up to date at {HEAD}" in out
     assert cli(["migrate", "-c", str(config)]) == 0 and "nothing to do" in capsys.readouterr().out
     assert cli(["migrate", "--status", "-c", str(config)]) == 0
     capsys.readouterr()
@@ -482,9 +497,11 @@ def test_postgres_0_1_database_is_adopted_with_its_data(pg_db):
             )
         )
     assert m.schema_status(pg_db).state == "unversioned"
-    m.ensure_schema(pg_db)
+    with pytest.raises(m.DatabaseSchemaError, match="pending migration"):
+        m.ensure_schema(pg_db)  # adopts at the baseline, then refuses to apply later migrations silently
+    m.migrate(pg_db)
     with pg_db.engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == m.BASELINE_REVISION
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert (
             conn.execute(text("SELECT count(*) FROM chunks WHERE tsv @@ to_tsquery('english', 'admission')")).scalar()
             == 1

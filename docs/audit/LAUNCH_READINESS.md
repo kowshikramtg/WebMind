@@ -40,7 +40,7 @@ A 404 does not guarantee availability: PyPI can block names that are too similar
 | --- | --- | --- | --- |
 | B1 | Crawler redirect SSRF + header leak | Shipping a known High finding in the default connector | P0-1 · **resolved 2026-12-03** (uncommitted) |
 | B2 | No schema migrations | The first upgrade after launch breaks or forces re-indexing for every user | P1-1 · **resolved 2026-12-03** (uncommitted; PostgreSQL path CI-only) |
-| B3 | Unguarded concurrent syncs | Index corruption risk under webhook + scheduler + admin, certain with replicas | P0-2 |
+| B3 | Unguarded concurrent syncs | Index corruption risk under webhook + scheduler + admin, certain with replicas | P0-2 · **resolved 2026-12-03** (PostgreSQL concurrency verified in CI only) |
 | B4 | npm name/scope unresolved | Cannot publish the React SDK under the documented name | P1-2 |
 | B5 | No release workflow / provenance | Manual uploads from a laptop are unreproducible and unauditable | P1-2 |
 | B6 | Closed config/extension model | After launch, opening the schema is a breaking change; the north-star promise ("without modifying source") fails | P1-3 |

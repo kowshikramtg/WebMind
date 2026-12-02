@@ -15,7 +15,7 @@ Admin endpoints use `X-WebMind-Admin-Key` and are disabled unless `server.admin_
 | `POST /v1/exports` | `{query, format: csv\|json\|xlsx\|pdf, title?}` → reference with `download_url`. |
 | `GET /v1/exports/{id}/download` | Only the creating user, until `expires_at`. Others get 404. |
 | `GET /v1/resources` | Resources visible to the caller. |
-| `GET /v1/sync/status` | Needs `sync:status`. |
+| `GET /v1/sync/status` | Needs `sync:status`. Each source has `last_job` (`status` is `succeeded`, `partial`, `failed`, `cancelled`, `running`, or `abandoned` for a job recovered after its sync died; a sync skipped because another held the lease creates no job) and `running` (`job_id`, `since`, `heartbeat_at`, `lease_expires_at` while a sync holds the source's lease, else `null`). |
 | `GET /v1/health`, `/v1/health/ready` | Liveness; readiness checks the database and keyword index. |
 | `POST /v1/webhooks/{source_id}` | HMAC-signed (`X-WebMind-Signature: sha256=<hex>`); body `{"uris": [...]}` optional. |
 | `POST /v1/admin/sync`, `/v1/admin/reembed`, `GET /v1/admin/audit`, `GET /v1/admin/sync/status` | Admin key required. |

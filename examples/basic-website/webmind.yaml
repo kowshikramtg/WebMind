@@ -20,6 +20,9 @@ server:
 
 database:
   url: sqlite:///./data/webmind.db
+  # Demo only: apply schema migrations at start-up so one command keeps working across upgrades.
+  # Production default is false: back up, then run `webmind migrate` deliberately.
+  auto_migrate: true
 
 object_store:
   provider: local

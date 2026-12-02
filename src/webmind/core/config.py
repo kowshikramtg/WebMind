@@ -147,7 +147,24 @@ class RetentionConfig(_Model):
 class SynchronizationConfig(_Model):
     enabled: bool = True
     mode: Literal["incremental"] = "incremental"
-    scheduler: bool = Field(default=False, description="Run periodic syncs inside the API process")
+    scheduler: bool = Field(
+        default=False,
+        description="Run periodic syncs inside the API process. Safe with several processes or servers: a "
+        "database lease elects one scheduler leader, and every source sync holds its own lease.",
+    )
+    lease_ttl_seconds: float = Field(
+        default=120,
+        ge=1,
+        le=3600,
+        description="Sync lease lifetime; renewed every third of it while a sync runs. A crashed or killed "
+        "sync releases its source after at most this long. Keep it well above clock skew between servers.",
+    )
+    lease_wait_seconds: float = Field(
+        default=600,
+        ge=0,
+        description="How long webhook, admin and CLI syncs wait for a running sync of the same source before "
+        "giving up (scheduled syncs never wait; they run at the next tick).",
+    )
 
 
 # ---------------------------------------------------------------------- security

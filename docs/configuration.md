@@ -19,7 +19,7 @@ directory.
 | `retrieval` | `hybrid_search`, `top_k`, `candidate_k`, `rrf_k`, `min_semantic_score`, `reranking.provider` (`none`/`cross_encoder`) |
 | `ingestion` | `chunk_size`, `chunk_overlap`, `store_originals`, `max_document_bytes` |
 | `retention` | `keep_versions`, `export_ttl_minutes`, `audit_days` |
-| `synchronization` | `enabled`, `scheduler` (run periodic syncs inside the API process) |
+| `synchronization` | `enabled`; `scheduler` (run periodic syncs inside the API process; safe on several replicas, one leader is elected); `lease_ttl_seconds` (default 120: a crashed sync frees its source after at most this long); `lease_wait_seconds` (default 600: how long webhook/admin/CLI syncs wait for a running sync of the same source). See [sync coordination](deployment.md#sync-coordination) |
 | `security` | `authentication`, `roles`, `read_only_default` (must be `true`) |
 | `orchestration` | `engine`: `native` or `langgraph`; `max_tool_calls`, `history_turns` |
 | `telemetry` | off by default; nothing is ever sent to a WebMind-operated service |

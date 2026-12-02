@@ -33,6 +33,7 @@ from webmind.ingestion.connectors.website import WebsiteConnector
 from webmind.ingestion.parsers import detect_kind, parse_document
 from webmind.providers.base import EmbeddingProvider
 from webmind.storage.database import Database
+from webmind.storage.leases import Lease, LeaseStore, sync_lease_name
 from webmind.storage.models import (
     Chunk,
     Connector,
@@ -41,6 +42,7 @@ from webmind.storage.models import (
     Resource,
     ResourceVersion,
     SyncJob,
+    new_id,
     utcnow,
 )
 from webmind.storage.object_store import ContentStore, sha256_hex
@@ -64,6 +66,7 @@ class SyncReport:
     errors: int = 0
     duration_ms: float = 0.0
     error_samples: list[str] = field(default_factory=list)
+    skipped_reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items()}
@@ -121,6 +124,7 @@ class SyncEngine:
         self.cas = cas
         self.embedder = embedder
         self.vectors = vectors
+        self.leases = LeaseStore(db)
 
     # ------------------------------------------------------------- embeddings
     async def embed_chunks(self, texts: list[str], hashes: list[str]) -> list[list[float]]:
@@ -153,12 +157,16 @@ class SyncEngine:
         uris: list[str] | None = None,
         rebuild: bool = False,
         connector: SourceConnector | None = None,
+        wait_seconds: float = 0.0,
+        skip_if_synced_within: float | None = None,
     ) -> SyncReport:
+        """Synchronize one source while holding its database lease (one sync per source at a time,
+        across processes and servers). If another sync holds it, wait up to ``wait_seconds`` and otherwise
+        return a ``skipped`` report. ``skip_if_synced_within`` (seconds) is re-checked under the lease, so a
+        scheduler never re-runs a source another process has just synced."""
         tenant = self.cfg.tenant_of(source)
         started = time.perf_counter()
-        job = SyncJob(tenant_id=tenant, connector_id=source.id, trigger=trigger)
         with self.db.session() as s:
-            s.add(job)
             conn_row = s.get(Connector, source.id)
             cfg_hash = sha256_hex(source.model_dump_json().encode())
             if conn_row is None:
@@ -168,6 +176,56 @@ class SyncEngine:
                     raise ConnectorError(f"source '{source.id}' already belongs to tenant '{conn_row.tenant_id}'")
                 conn_row.config_hash = cfg_hash
         self.ensure_access_current([source])
+        self.leases.recover_abandoned_jobs()
+
+        name = sync_lease_name(tenant, source.id)
+        lease = await self.leases.acquire(name, self.cfg.synchronization.lease_ttl_seconds, wait_seconds=wait_seconds)
+        if lease is None:
+            holder = self.leases.holder(name)
+            until = holder.expires_at.strftime("%H:%M:%S UTC") if holder and holder.expires_at else "unknown"
+            return SyncReport(
+                source_id=source.id,
+                job_id=(holder.job_id if holder else None) or "",
+                status="skipped",
+                skipped_reason=f"another sync of '{source.id}' is running (its lease is held until {until})",
+            )
+        try:
+            if skip_if_synced_within is not None and self._synced_within(source.id, skip_if_synced_within):
+                return SyncReport(
+                    source_id=source.id, job_id="", status="skipped", skipped_reason="already synced recently"
+                )
+            job = SyncJob(id=new_id(), tenant_id=tenant, connector_id=source.id, trigger=trigger, started_at=utcnow())
+            if not self.leases.start_job(lease, job):
+                return SyncReport(
+                    source_id=source.id, job_id="", status="skipped", skipped_reason="sync lease lost before start"
+                )
+            lease.start_heartbeat()
+            return await self._run(source, tenant, job, lease, trigger, uris, rebuild, connector, started)
+        finally:
+            lease.release()
+
+    def _synced_within(self, source_id: str, seconds: float) -> bool:
+        with self.db.session() as s:
+            row = s.get(Connector, source_id)
+            last = row.last_sync_at if row else None
+        if last is None:
+            return False
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        return (utcnow() - last).total_seconds() < seconds
+
+    async def _run(
+        self,
+        source: SourceConfig,
+        tenant: str,
+        job: SyncJob,
+        lease: Lease,
+        trigger: str,
+        uris: list[str] | None,
+        rebuild: bool,
+        connector: SourceConnector | None,
+        started: float,
+    ) -> SyncReport:
         report = SyncReport(source_id=source.id, job_id=job.id)
         own_connector = connector is None
         connector = connector or build_connector(self.cfg, source)
@@ -196,10 +254,12 @@ class SyncEngine:
             if uris:  # targeted (webhook) sync
                 refs = [ResourceRef(uri=u) for u in uris]
                 for ref in refs:
+                    lease.check()  # stop as soon as the lease is lost: never write under someone else's sync
                     seen.add(ref.uri)
                     await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
             else:
                 async for ref in connector.discover():
+                    lease.check()
                     report.discovered += 1
                     seen.add(ref.uri)
                     await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
@@ -207,6 +267,7 @@ class SyncEngine:
                 for uri, res in existing.items():
                     if uri in seen or res.status != "active":
                         continue
+                    lease.check()
                     gone = connector.discovery_complete or await connector.confirm_missing(uri)
                     if gone:
                         self._mark_deleted(res.id, tenant)
@@ -218,19 +279,27 @@ class SyncEngine:
             report.error_samples.append(f"{type(exc).__name__}: {exc}"[:500])
             log.exception("sync of source %s failed", source.id)
         finally:
+            if report.status == "running":  # cancelled (shutdown) before finishing
+                report.status = "cancelled"
             if own_connector:
                 await connector.aclose()
             report.duration_ms = round((time.perf_counter() - started) * 1000, 1)
-            with self.db.session() as s:
-                row = s.get(SyncJob, job.id)
-                if row is not None:
-                    row.status = report.status
-                    row.finished_at = utcnow()
-                    row.stats = report.as_dict()
-                    row.error = "; ".join(report.error_samples) or None
-                conn_row = s.get(Connector, source.id)
-                if conn_row is not None and report.status != "failed":
-                    conn_row.last_sync_at = utcnow()
+            lease.stop_heartbeat()
+            # Only the lease owner may complete its job; a sync that lost its lease leaves the job to recovery.
+            recorded = self.leases.finish_job(
+                lease,
+                job.id,
+                status=report.status,
+                stats=report.as_dict(),
+                error="; ".join(report.error_samples) or None,
+            )
+            if not recorded:
+                log.warning("sync %s of source %s lost its lease; its outcome was not recorded", job.id, source.id)
+            elif report.status not in ("failed", "cancelled"):
+                with self.db.session() as s:
+                    conn_row = s.get(Connector, source.id)
+                    if conn_row is not None:
+                        conn_row.last_sync_at = utcnow()
             self.db.bump_generation(tenant)
         return report
 

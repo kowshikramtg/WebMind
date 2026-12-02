@@ -184,6 +184,22 @@ class SyncJob(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+class SyncLease(Base):
+    """Database-backed lease: at most one live owner per ``name`` (a source sync or the scheduler leader).
+
+    ``generation`` increases on every acquisition and acts as a fencing token: a previous owner whose
+    lease expired can no longer renew, release, or complete work under it."""
+
+    __tablename__ = "sync_leases"
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    owner: Mapped[str | None] = mapped_column(String(128))
+    generation: Mapped[int] = mapped_column(Integer, default=0)
+    job_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    acquired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)

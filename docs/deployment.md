@@ -45,12 +45,32 @@ built or run on the author's development machine for 0.1.0, which had no Docker.
   `webmind index --rebuild`, but conversation history, audit events and retained
   historical versions cannot.
 - **Upgrades:** pin versions, read the changelog, then use the procedure below.
-- **Single process:** rate limiting and the sync scheduler are in-process. With several
-  replicas, enable `scheduler` on only one, and apply rate limits at your proxy.
+- **Several processes or servers:** syncs are coordinated through the database (see *Sync coordination*
+  below), so `scheduler: true` is safe on every replica. Rate limiting is still in-process: apply rate
+  limits at your proxy.
 - **Observability:** logs go to stdout (`webmind.audit` records security decisions); query
   latency is stored in `query_metrics`. No telemetry leaves your infrastructure.
 - **Reverse proxy:** `webmind serve --proxy-headers` with `FORWARDED_ALLOW_IPS` set to the
   proxy address; disable response buffering for `/v1/chat/stream`.
+
+## Sync coordination
+
+Every source sync holds a **lease** in the metadata database (table `sync_leases`). This covers
+manual/CLI, webhook, admin and scheduled syncs, from any process or server:
+
+- **One sync per source at a time.** Lease acquisition is a single atomic, conditional database write.
+  - A scheduled sync that finds the source busy is skipped; the next scheduler tick retries.
+  - Webhook, admin and CLI syncs wait up to `synchronization.lease_wait_seconds` (default 600; `--wait N` on the CLI), then report `skipped`.
+- **Heartbeat.** A running sync renews its lease every third of `lease_ttl_seconds` (default 120), so long syncs are never interrupted.
+  - The heartbeat runs in its own thread, so a busy event loop cannot starve it.
+  - If a sync loses its lease (for example the process stalled for longer than the TTL and another process took over), it stops before its next resource and does not record success.
+- **Ownership.** Only the current lease holder can complete its job. A stale holder can never renew, release or complete under a newer holder: every acquisition increments a generation number that acts as a fencing token.
+- **No permanent locks.** A crashed, killed or hung sync frees its source when its lease expires, after at most `lease_ttl_seconds`. Its job is then marked `abandoned`: at start-up, before every sync, and whenever recovery runs. Jobs of live, heartbeating syncs are never touched. Jobs left `running` by WebMind 0.1 are cleaned up the same way.
+- **One scheduler.** With `scheduler: true` on several replicas, a `scheduler:leader` lease elects one leader process; if it dies, another takes over after the lease expires. Each due source is re-checked under its own lease, so a source that another process has just synced is not run again.
+- **Visibility.** `GET /v1/sync/status` shows `running` per source while a sync holds the lease. It reports the start time, last heartbeat and lease expiry; the holder's host and process ID are never exposed.
+
+Lease timestamps come from each server's clock. Keep servers on NTP: clock skew must stay well below
+`lease_ttl_seconds` minus the heartbeat interval.
 
 ## Database schema and upgrades
 

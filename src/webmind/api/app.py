@@ -30,6 +30,7 @@ from webmind.core.errors import (
 from webmind.core.types import ChatResponse, ExportRef, Principal, RetrievedChunk, TableResult
 from webmind.intelligence.analytics import AggregateQuery, RecordQuery
 from webmind.runtime import WebMindRuntime
+from webmind.storage.leases import SCHEDULER_LEASE, Lease
 from webmind.storage.models import AuditEvent, Connector
 from webmind.version import __version__
 
@@ -339,7 +340,14 @@ def create_app(config: WebMindConfig | None = None, *, runtime: WebMindRuntime |
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail="unknown source") from exc
         rt.audit.record(None, "admin:sync", decision="allow", target=body.source_id or "*", tenant_id="system")
-        _spawn(rt.sync(body.source_id, trigger="admin", rebuild=body.rebuild))
+        _spawn(
+            rt.sync(
+                body.source_id,
+                trigger="admin",
+                rebuild=body.rebuild,
+                wait_seconds=cfg.synchronization.lease_wait_seconds,
+            )
+        )
         return {"accepted": True, "source_id": body.source_id, "rebuild": body.rebuild}
 
     @app.post("/v1/admin/reembed", status_code=202, tags=["admin"], dependencies=[Depends(admin)])
@@ -408,7 +416,9 @@ def create_app(config: WebMindConfig | None = None, *, runtime: WebMindRuntime |
             tenant_id=cfg.tenant_of(src),
             details={"uris": (body.uris or [])[:20]},
         )
-        _spawn(rt.sync(source_id, trigger="webhook", uris=body.uris))
+        _spawn(
+            rt.sync(source_id, trigger="webhook", uris=body.uris, wait_seconds=cfg.synchronization.lease_wait_seconds)
+        )
         return {"accepted": True}
 
     # -- embeddable widget ------------------------------------------------------------
@@ -426,24 +436,47 @@ def create_app(config: WebMindConfig | None = None, *, runtime: WebMindRuntime |
     return app
 
 
+SCHEDULER_TICK_SECONDS = 30
+
+
+async def scheduler_tick(rt: WebMindRuntime, leader: Lease | None) -> tuple[Lease | None, list[Any]]:
+    """One scheduler round. Only the process holding the ``scheduler:leader`` lease starts syncs, and each
+    due source is re-checked under its own source lease, so no two processes schedule the same run."""
+    if leader is None or leader.lost:
+        ttl = max(rt.cfg.synchronization.lease_ttl_seconds, SCHEDULER_TICK_SECONDS * 3)
+        leader = await asyncio.to_thread(rt.sync_engine.leases.try_acquire, SCHEDULER_LEASE, ttl)
+        if leader is None:
+            return None, []  # another process is the scheduler leader
+        leader.start_heartbeat()
+        log.info("this process is now the sync scheduler leader")
+    reports: list[Any] = []
+    now = datetime.now(timezone.utc)
+    for src in rt.cfg.sources:
+        every = src.sync.interval_minutes
+        if not every or leader.lost:
+            continue
+        with rt.db.session() as s:
+            row = s.get(Connector, src.id)
+            last = row.last_sync_at if row else None
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        if last is None or (now - last).total_seconds() >= every * 60:
+            reports += await rt.sync(src.id, trigger="schedule", skip_if_synced_within=every * 60)
+    return leader, reports
+
+
 async def _scheduler(rt: WebMindRuntime) -> None:
-    """Run periodic syncs for sources that declare ``sync.interval_minutes``."""
-    while True:
-        try:
-            now = datetime.now(timezone.utc)
-            for src in rt.cfg.sources:
-                every = src.sync.interval_minutes
-                if not every:
-                    continue
-                with rt.db.session() as s:
-                    row = s.get(Connector, src.id)
-                    last = row.last_sync_at if row else None
-                if last is not None and last.tzinfo is None:
-                    last = last.replace(tzinfo=timezone.utc)
-                if last is None or (now - last).total_seconds() >= every * 60:
-                    await rt.sync(src.id, trigger="schedule")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("scheduled sync failed")
-        await asyncio.sleep(30)
+    """Run periodic syncs for sources that declare ``sync.interval_minutes`` (leader process only)."""
+    leader: Lease | None = None
+    try:
+        while True:
+            try:
+                leader, _ = await scheduler_tick(rt, leader)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("scheduled sync failed")
+            await asyncio.sleep(SCHEDULER_TICK_SECONDS)
+    finally:
+        if leader is not None:
+            leader.release()

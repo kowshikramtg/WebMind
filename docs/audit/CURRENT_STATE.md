@@ -90,7 +90,7 @@ Test distribution: security 45 (3 files) · unit 74 · integration 38 · retriev
 | Incremental sync (new/changed/unchanged/deleted), versioning, CAS (zstd), embedding cache | Verified (SQLite) | `ingestion/sync.py`; `test_object_store.py`, demo scenarios |
 | Deletion propagation | Verified | `_mark_deleted` removes chunks + vectors (`sync.py:284-294`); errors never delete content (`sync.py:274`) |
 | Webhook-triggered targeted sync (HMAC-signed) | Verified | `api/app.py:378`; host-scope check in `WebsiteConnector.fetch` |
-| In-process periodic scheduler | Partial | `api/app.py:_scheduler`; runs in every API process; **no lock** prevents concurrent syncs of one source (`runtime.sync`, `SyncEngine.sync_source`) |
+| In-process periodic scheduler | Partial | `api/app.py:_scheduler`; runs in every API process; **no lock** prevents concurrent syncs of one source (`runtime.sync`, `SyncEngine.sync_source`). *Fixed 2026-12-03 (P0-2): database leases and leader election* |
 | Object storage | Partial | `LocalObjectStore` only (`storage/object_store.py:42`); S3-compatible: Missing |
 
 ### 3.4 Retrieval and generation

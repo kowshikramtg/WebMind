@@ -47,6 +47,7 @@ class Database:
             if database and database != ":memory:" and not database.startswith("file:"):
                 self.sqlite_path = Path(database)
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+        self._write_engine: Engine | None = None
 
     @staticmethod
     def _sqlite_pragmas(dbapi_conn, _record) -> None:  # noqa: ANN001
@@ -96,6 +97,30 @@ class Database:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
 
         return engine, True
+
+    @property
+    def write_engine(self) -> Engine:
+        """Engine for short coordination writes (leases, job state) that must not fail spuriously.
+
+        In SQLite WAL mode a deferred transaction can fail at once with "database is locked" when its
+        read snapshot cannot be upgraded to a write; ``BEGIN IMMEDIATE`` takes the write lock first and
+        waits (busy timeout) instead. Other databases use the main engine."""
+        if self.sqlite_path is None:
+            return self.engine
+        if self._write_engine is None:
+            engine = create_engine(self.engine.url, connect_args={"check_same_thread": False, "timeout": 30})
+
+            @event.listens_for(engine, "connect")
+            def _connect(dbapi_conn, record) -> None:  # noqa: ANN001
+                self._sqlite_pragmas(dbapi_conn, record)
+                dbapi_conn.isolation_level = None
+
+            @event.listens_for(engine, "begin")
+            def _begin_immediate(conn) -> None:  # noqa: ANN001
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+            self._write_engine = engine
+        return self._write_engine
 
     def check_fts(self) -> bool:
         try:
@@ -148,4 +173,6 @@ class Database:
         return int(v) if v else 0
 
     def dispose(self) -> None:
+        if self._write_engine is not None:
+            self._write_engine.dispose()
         self.engine.dispose()
