@@ -62,6 +62,10 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 
 **Goal:** every existing promise is actually true and safely upgradable, before anything new is built on it.
 
+**Progress (2026-12-03, uncommitted working tree):**
+- **Done:** P0-3.
+- **Remaining:** P0-1, P1-1, P0-2, G0 and C0.
+
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
 | **P0-3** (new, LB) | **Policy revocation for unchanged content.** Short-term fix ahead of G2: (a) the `not_modified` path recomputes `access` from current config; (b) on startup and config reload, compute a policy hash over sources/path rules; if it differs from the stored hash, recompute `access` for every resource of the affected sources **without fetching content**; (c) correct the misleading comment at `sync.py:329` | S | The reproduction (index public → restrict → re-sync without content change) returns no hits for anonymous users. The same applies after a restart with no sync at all. Covered by a new `security` test. Recompute of 10k resources completes in under 5 s on SQLite |

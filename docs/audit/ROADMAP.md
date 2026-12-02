@@ -43,7 +43,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
   - A test runs two app instances with the scheduler on a shared DB, and only one sync job row is created per interval.
   - A killed-process simulation leaves no permanent `running` rows after maintenance.
 
-### P0-3 Policy revocation for unchanged content · LB · S  *(added 2026-12-03)*
+### P0-3 Policy revocation for unchanged content · LB · S  *(added 2026-12-03)* — **done 2026-12-03** (uncommitted; short-term fix)
 - **Current:** a tightened `path_rule` or source access does not apply to already-indexed content that has not changed (SECURITY S12, reproduced).
 - **Scope:**
   - Refresh `access` on the `not_modified` path.

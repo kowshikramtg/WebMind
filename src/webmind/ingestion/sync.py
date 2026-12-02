@@ -2,8 +2,10 @@
 
 New resource      → extract → normalize → fingerprint → version → chunk → embed → index
 Changed resource  → compare fingerprint → new version → re-chunk/re-embed → swap index
-Unchanged         → touch sync metadata only (conditional fetch / fingerprint match)
+Unchanged         → touch sync metadata + re-derive the access rule (no re-fetch/re-index)
 Deleted resource  → mark deleted → remove from active retrieval → retention applies
+Access policy     → per-source fingerprint; on change, every stored resource's access rule is
+                    re-derived from current config at startup and before each sync (no fetch)
 
 Each resource is processed in its own transaction, so an interrupted sync leaves the
 index consistent and the next run resumes by fingerprint comparison.
@@ -11,14 +13,16 @@ index consistent and the next run resumes by fingerprint comparison.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from webmind.core.config import FilesystemSourceConfig, SourceConfig, WebMindConfig, WebsiteSourceConfig
 from webmind.core.errors import ConnectorError
@@ -83,6 +87,26 @@ def access_for(source: SourceConfig, uri: str, public_url: str | None) -> dict[s
     return source.access.model_dump()
 
 
+# Bump when ``access_for`` semantics change, so stored rules are re-derived everywhere.
+ACCESS_POLICY_VERSION = 1
+
+
+def access_policy_fingerprint(source: SourceConfig, tenant: str) -> str:
+    """Hash of every input ``access_for`` uses besides the resource's own uri/public_url."""
+    material = {
+        "v": ACCESS_POLICY_VERSION,
+        "tenant": tenant,
+        "access": source.access.model_dump(mode="json"),
+        "path_rules": [r.model_dump(mode="json") for r in source.path_rules],
+    }
+    return sha256_hex(json.dumps(material, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _access_policy_key(tenant: str, source_id: str) -> str:
+    # Hashed: tenant and source ids are up to 64 chars each (no "/" allowed); the key column holds 128.
+    return "access_policy:" + sha256_hex(f"{tenant}/{source_id}".encode())[:40]
+
+
 class SyncEngine:
     def __init__(
         self,
@@ -143,6 +167,7 @@ class SyncEngine:
                 if conn_row.tenant_id != tenant:
                     raise ConnectorError(f"source '{source.id}' already belongs to tenant '{conn_row.tenant_id}'")
                 conn_row.config_hash = cfg_hash
+        self.ensure_access_current([source])
         report = SyncReport(source_id=source.id, job_id=job.id)
         own_connector = connector is None
         connector = connector or build_connector(self.cfg, source)
@@ -225,7 +250,7 @@ class SyncEngine:
         except Exception as exc:  # connector bug — record and continue
             result = FetchResult(status="error", uri=ref.uri, error=f"{type(exc).__name__}: {exc}")
         if result.status == "not_modified":
-            self._touch(tenant, source.id, ref.uri, result)
+            self._touch(source, tenant, ref.uri, result)
             report.not_modified += 1
             return
         if result.status == "gone":
@@ -259,16 +284,56 @@ class SyncEngine:
                 )
             ).scalar_one_or_none()
 
-    def _touch(self, tenant: str, source_id: str, uri: str, result: FetchResult) -> None:
+    def _touch(self, source: SourceConfig, tenant: str, uri: str, result: FetchResult) -> None:
         with self.db.session() as s:
             res = s.execute(
                 select(Resource).where(
-                    Resource.tenant_id == tenant, Resource.connector_id == source_id, Resource.uri == uri
+                    Resource.tenant_id == tenant, Resource.connector_id == source.id, Resource.uri == uri
                 )
             ).scalar_one_or_none()
             if res:
                 res.last_synced_at = utcnow()
                 res.error = None
+                # Unchanged content still gets the *current* rule: a policy edit must not wait for an edit
+                # of the content. Uses the stored public_url (not-modified responses carry none).
+                res.access = access_for(source, res.uri, res.public_url)
+
+    # ---------------------------------------------------------------- access policy
+    def ensure_access_current(self, sources: Iterable[SourceConfig] | None = None) -> dict[str, int]:
+        """Apply access-policy changes to already-indexed resources, without fetching anything.
+
+        Called at runtime start-up and before every sync. When nothing changed this is one settings
+        lookup per source. Returns ``{source_id: resources_whose_rule_changed}`` for refreshed sources.
+        """
+        refreshed: dict[str, int] = {}
+        for source in self.cfg.sources if sources is None else sources:
+            tenant = self.cfg.tenant_of(source)
+            if self.db.get_setting(_access_policy_key(tenant, source.id)) == access_policy_fingerprint(source, tenant):
+                continue
+            refreshed[source.id] = n = self.refresh_access(source)
+            if n:
+                log.info("access policy of source %s changed: updated %d resource rule(s)", source.id, n)
+        return refreshed
+
+    def refresh_access(self, source: SourceConfig) -> int:
+        """Re-derive the stored access rule of every resource of ``source`` (in its tenant only) from the
+        current configuration, using stored metadata (uri, public_url). Returns how many changed."""
+        tenant = self.cfg.tenant_of(source)
+        changed = 0
+        with self.db.session() as s:
+            rows = s.execute(
+                select(Resource.id, Resource.uri, Resource.public_url, Resource.access).where(
+                    Resource.tenant_id == tenant, Resource.connector_id == source.id
+                )
+            ).all()
+            for rid, uri, public_url, current in rows:
+                access = access_for(source, uri, public_url)
+                if access != current:
+                    s.execute(update(Resource).where(Resource.id == rid).values(access=access))
+                    changed += 1
+        # Recorded only after the rules are committed: a crash in between just repeats the refresh.
+        self.db.set_setting(_access_policy_key(tenant, source.id), access_policy_fingerprint(source, tenant))
+        return changed
 
     def _record_error(self, tenant: str, source_id: str, uri: str, error: str) -> None:
         # Errors never delete or hide existing indexed content; we only annotate it.
@@ -326,7 +391,7 @@ class SyncEngine:
                 assert r is not None
                 r.last_synced_at = utcnow()
                 r.etag, r.last_modified, r.change_hint = result.etag, result.last_modified, result.change_hint
-                r.access = access  # policy changes apply without re-indexing
+                r.access = access  # current rule; never re-index just to change permissions
                 r.links = links
                 r.error = None
             return "unchanged"

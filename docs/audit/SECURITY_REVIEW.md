@@ -187,7 +187,14 @@ deployments, but insufficient for hosted multi-tenant use.
 
 *Added 2026-12-03 during the product/governance design pass ([docs/product](../product/IMPLEMENTATION_ROADMAP.md)).*
 
-**Status: reproduced** (isolated temporary directory, in-process):
+> **Resolved 2026-12-03 (uncommitted working tree), short-term fix.**
+> - Each source's access-policy fingerprint is stored.
+> - At start-up and before every sync, a changed fingerprint re-derives every stored rule from the current config, without fetching.
+> - The not-modified path also refreshes the rule.
+>
+> Tests: `tests/security/test_access_policy_refresh.py` (7). The structural fix (query-time evaluation, product roadmap G2) remains planned.
+
+**Original status: reproduced** (isolated temporary directory, in-process):
 1. A public Markdown file was indexed.
 2. A `path_rule` restricting it to role `hr` was added, and the source was re-synced.
 3. Anonymous retrieval **still returned the file**.
@@ -225,7 +232,7 @@ compares raw token roles). It fails closed, so it is not a leak, but it makes hi
 | ID | Title | Severity | Roadmap |
 | --- | --- | --- | --- |
 | S1 | Crawler redirect SSRF + header leak | High | P0 |
-| S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0 (P0-3) |
+| S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0-3 · **resolved 2026-12-03** |
 | S5 | Unguarded concurrent syncs (index integrity) | Medium | P0 (multi-replica) / P1 |
 | S2 | Rate limiter per-process / proxy-naive | Medium | P1 |
 | S3 | No enforced retention / erasure | Medium | P1 |

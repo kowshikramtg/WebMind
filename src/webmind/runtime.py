@@ -100,6 +100,8 @@ class WebMindRuntime:
             for t in tenants:
                 if s.get(Tenant, t) is None:
                     s.add(Tenant(id=t, name=t))
+        # Access-policy edits take effect on restart, before any request is served, even without a sync.
+        self.sync_engine.ensure_access_current()
         self._initialized = True
 
     async def close(self) -> None:
