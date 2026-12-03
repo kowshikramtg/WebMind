@@ -52,21 +52,25 @@ class PolicyEngine:
         self._cap_cache: dict[frozenset[str], frozenset[str]] = {}
 
     # -- RBAC ------------------------------------------------------------------
-    def capabilities_for(self, roles: Iterable[str]) -> frozenset[str]:
-        key = frozenset(roles)
-        if key in self._cap_cache:
-            return self._cap_cache[key]
-        caps: set[str] = set()
+    def role_closure(self, roles: Iterable[str]) -> frozenset[str]:
+        """The given roles plus every role they inherit, transitively. Unknown roles are ignored."""
         seen: set[str] = set()
-        stack = [r for r in key if r in self.cfg.roles]
+        stack = [r for r in frozenset(roles) if r in self.cfg.roles]
         while stack:
             role = stack.pop()
             if role in seen:
                 continue
             seen.add(role)
-            rc = self.cfg.roles[role]
-            caps.update(rc.capabilities)
-            stack.extend(p for p in rc.inherits if p not in seen)
+            stack.extend(p for p in self.cfg.roles[role].inherits if p not in seen)
+        return frozenset(seen)
+
+    def capabilities_for(self, roles: Iterable[str]) -> frozenset[str]:
+        key = frozenset(roles)
+        if key in self._cap_cache:
+            return self._cap_cache[key]
+        caps: set[str] = set()
+        for role in self.role_closure(key):
+            caps.update(self.cfg.roles[role].capabilities)
         result = frozenset(caps)
         self._cap_cache[key] = result
         return result

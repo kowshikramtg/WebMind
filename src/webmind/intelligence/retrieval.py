@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from urllib.parse import quote
 
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from webmind.core.config import WebMindConfig
 from webmind.core.types import Freshness, Principal, RetrievedChunk
 from webmind.providers.base import EmbeddingProvider, Reranker
-from webmind.security.policy import PolicyEngine
+from webmind.security.policy import Decision, PolicyEngine
 from webmind.storage.database import Database
 from webmind.storage.models import Chunk, Resource
 from webmind.storage.search import KeywordIndex, VectorStore, query_terms
@@ -80,7 +81,27 @@ class Retriever:
                     Resource.connector_id.in_(sources),
                 )
             ).all()
-        return [rid for rid, access in rows if self.policy.can_access(principal, access, tenant_id=principal.tenant_id)]
+        return [
+            rid
+            for rid, access in rows
+            if self.resource_decision(
+                principal, tenant_id=principal.tenant_id, source_id=None, status="active", access=access
+            )
+        ]
+
+    def resource_decision(
+        self, principal: Principal, *, tenant_id: str, source_id: str | None, status: str, access: Any
+    ) -> Decision:
+        """The per-resource decision behind every retrieval path (search, chat, navigation, listing, direct
+        reads) and ``webmind policy explain``. ``source_id=None`` means the caller already restricted the
+        candidates to configured sources (the SQL pre-filter in ``accessible_resource_ids``)."""
+        if tenant_id != principal.tenant_id:
+            return Decision(False, "tenant mismatch")
+        if status != "active":
+            return Decision(False, f"resource is {status}")
+        if source_id is not None and source_id not in self.configured_source_ids(tenant_id):
+            return Decision(False, "its source is not configured (removed, or moved to another tenant)")
+        return self.policy.can_access(principal, access, tenant_id=tenant_id)
 
     async def search(self, principal: Principal, query: str, *, k: int | None = None) -> list[RetrievedChunk]:
         started = time.perf_counter()

@@ -400,6 +400,65 @@ def cmd_migrate(args: argparse.Namespace) -> int:
         db.dispose()
 
 
+def _attr_map(items: list[str] | None) -> dict[str, Any]:
+    """--attr key=value (repeatable); a repeated key becomes a list, like a multi-valued token claim."""
+    out: dict[str, Any] = {}
+    for kv in items or []:
+        key, sep, value = kv.partition("=")
+        if not sep or not key:
+            raise ConfigurationError(f"--attr expects key=value, got {kv!r}")
+        if key in out:
+            out[key] = [*out[key], value] if isinstance(out[key], list) else [out[key], value]
+        else:
+            out[key] = value
+    return out
+
+
+def cmd_policy_explain(args: argparse.Namespace) -> int:
+    """Explain the live authorization decision. Exit codes: 0 ALLOW, 1 DENY, 2 invalid input."""
+    from webmind.core.errors import AuthenticationError, QueryValidationError
+    from webmind.security.explain import explain_dataset, explain_resource, principal_from_args
+
+    if args.column and not args.dataset:
+        print("error: --column needs --dataset", file=sys.stderr)
+        return 2
+    if args.source and not args.resource:
+        print("error: --source needs --resource", file=sys.stderr)
+        return 2
+    attrs = _attr_map(args.attr)
+
+    async def run() -> Any:
+        rt = _runtime(args)
+        try:
+            await rt.initialize()
+            p = principal_from_args(
+                rt,
+                token=args.token,
+                anonymous=args.anonymous,
+                tenant=args.tenant,
+                user=args.user,
+                roles=args.role,
+                attributes=attrs,
+            )
+            if args.resource:
+                return explain_resource(
+                    rt, p, args.resource, source_id=args.source, action=args.action or "documents:read"
+                )
+            return explain_dataset(rt, p, args.dataset, column=args.column, action=args.action or "records:read")
+        finally:
+            await rt.close()
+
+    try:
+        exp = asyncio.run(run())
+    except (AuthenticationError, QueryValidationError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    text = json.dumps(exp.to_dict(), indent=2, default=str) if args.json else exp.render()
+    enc = sys.stdout.encoding or "utf-8"
+    print(text.encode(enc, errors="replace").decode(enc))  # legacy consoles (cp1252) cannot print every character
+    return 0 if exp.allowed else 1
+
+
 def cmd_connectors(args: argparse.Namespace) -> int:
     if args.action == "list":
         cfg = _load(args)
@@ -543,6 +602,35 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--sql", action="store_true", help="print the SQL pending migrations would run; apply nothing")
     sp.add_argument("--no-backup", action="store_true", help="skip the SQLite backup copy taken before upgrades")
     sp.set_defaults(func=cmd_migrate)
+
+    sp = sub.add_parser("policy", help="inspect authorization decisions")
+    policy_sub = sp.add_subparsers(dest="policy_command", required=True)
+    sp = with_config(
+        policy_sub.add_parser(
+            "explain",
+            help="explain why a principal is allowed or denied (exit 0 ALLOW, 1 DENY, 2 invalid input)",
+            description="Explain the live authorization decision for a principal and a document or dataset.",
+        )
+    )
+    who = sp.add_mutually_exclusive_group()
+    who.add_argument("--user", help="user id (an authenticated principal)")
+    who.add_argument("--anonymous", action="store_true", help="an anonymous visitor")
+    who.add_argument("--token", help="a host-application JWT, verified exactly as the API verifies it")
+    sp.add_argument("--tenant", help="tenant id (default: app.default_tenant)")
+    sp.add_argument("--role", action="append", help="role (repeatable)")
+    sp.add_argument("--attr", action="append", help="attribute key=value (repeatable; repeated keys form a list)")
+    what = sp.add_mutually_exclusive_group(required=True)
+    what.add_argument("--resource", help="indexed document URI or public URL")
+    what.add_argument("--dataset", help="dataset id")
+    sp.add_argument("--source", help="source id, when a URI exists in several sources")
+    sp.add_argument("--column", help="dataset field to check")
+    sp.add_argument(
+        "--action",
+        choices=["documents:read", "search", "navigate", "chat", "records:read", "analytics", "export"],
+        help="capability being exercised (default: documents:read for documents, records:read for datasets)",
+    )
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
+    sp.set_defaults(func=cmd_policy_explain)
 
     sp = with_config(sub.add_parser("index", help="ingest sources (initial or full re-index)"))
     sp.add_argument("--source")

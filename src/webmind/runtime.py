@@ -259,12 +259,8 @@ class WebMindRuntime:
     def resource_chunks(self, principal: Principal, resource_id: str, limit: int = 20) -> list[RetrievedChunk]:
         with self.db.session() as s:
             res = s.get(Resource, resource_id)
-            if (
-                res is None
-                or res.status != "active"
-                or res.tenant_id != principal.tenant_id
-                or res.connector_id not in self.retriever.configured_source_ids(res.tenant_id)
-                or not self.policy.can_access(principal, res.access, tenant_id=res.tenant_id)
+            if res is None or not self.retriever.resource_decision(
+                principal, tenant_id=res.tenant_id, source_id=res.connector_id, status=res.status, access=res.access
             ):
                 raise NotFoundError("resource not found")
             chunks = (

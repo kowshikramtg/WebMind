@@ -42,6 +42,39 @@ can change the *wording* of an answer. It cannot change *what data is accessible
 the model never sees data the user can't access and cannot call tools they can't use.
 Citations the model invents are stripped.
 
+## Explaining a decision: `webmind policy explain`
+
+`webmind policy explain` answers "why can (or can't) this user see this?" for a document or a dataset field.
+
+It reports:
+- **Decision:** ALLOW or DENY.
+- **Checks:** every check in the order the live API applies it.
+- **Applicable rule:** for documents, where the rule came from (source default or which path rule).
+- **Principal:** roles, inherited roles and capabilities, including which role grants the capability.
+- **Row scope:** for datasets, the row filters and the exact SQL condition every query of that kind adds.
+
+```bash
+webmind policy explain --anonymous --resource internal/staff-handbook.html
+webmind policy explain --user dana --role employee --attr department=research --resource research-report-q1-2026.pdf
+webmind policy explain --user alice --role reviewer --attr department=engineering \
+    --attr review_from=2026-01-01 --attr review_to=2026-06-30 --dataset projects
+webmind policy explain --user sam --role student --dataset projects --column budget --action analytics --json
+webmind policy explain --token "$JWT" --resource about.html     # verify a real host-application token
+```
+
+**Options:**
+- Exactly one identity: `--user` (with `--tenant`, repeatable `--role`, repeatable `--attr key=value`; a repeated key becomes a list), `--anonymous`, or `--token` (verified exactly as the API verifies it).
+- One target: `--resource` (document URI or public URL; `--source` if the URI exists in several sources) or `--dataset` (`--column` optional).
+- `--action`: the capability exercised. The default is `documents:read` for documents and `records:read` for datasets; `analytics` explains aggregates, whose row filters can differ.
+
+**Exit codes:** `0` ALLOW, `1` DENY, `2` invalid input (for example a token that fails verification, or roles without a `--user`).
+
+**Guarantees:**
+- **Same decision as the API.** The command evaluates nothing on its own: it calls the functions the API uses (token verification, capability checks, the per-resource decision shared by search, chat, navigation, listing and direct reads, and the dataset `authorize`/field/row-scope code).
+- **Tested against the live API.** Tests compare it with the live API for every persona and target of the demo access matrix.
+- **Fail-closed identity.** Missing claims are never filled in: roles without a user id are refused, unknown roles grant nothing, and a missing attribute never matches.
+- **Tenant isolation.** Lookups are confined to the principal's tenant. A document or dataset of another tenant is reported exactly like one that does not exist, and none of its rules, URLs or titles appear in the output.
+
 ## Known limitations (0.1.0)
 
 - Rate limiting is in-memory and per process.

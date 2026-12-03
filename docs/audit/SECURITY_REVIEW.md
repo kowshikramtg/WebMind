@@ -253,6 +253,19 @@ gap let content of a source moved to another tenant stay visible in the old tena
 
 **Remaining:** a purge command for permanently removing hidden content is not implemented (P1-6 retention/erasure scope).
 
+### S14 — Dataset queries name another tenant's dataset in their denial — **Low**
+
+*Found 2026-12-03 while implementing `webmind policy explain` (G0); not changed, because G0 must not alter live authorization behaviour.*
+
+**Behaviour:**
+- `POST /v1/analytics/query` for a dataset that belongs to another tenant returns 403 "access to dataset 'X' denied (tenant mismatch)".
+- For a dataset that does not exist, it returns 422 "unknown dataset 'X'".
+- No data or rule is disclosed, but the two answers differ, so a caller can confirm that another tenant has a dataset with a guessed id.
+
+`webmind policy explain` already reports both cases identically.
+
+**Remediation (P2, with G3 per-tenant governance):** resolve datasets within the caller's tenant only (`DatasetRegistry.get(principal, id)`), and answer the same "unknown dataset" in both cases.
+
 ## 4. Areas checked with no finding
 
 - **SQL injection** through analytics filters, columns, group-by and order-by: no injection path found (all identifiers allow-listed, values bound).
@@ -269,6 +282,7 @@ gap let content of a source moved to another tenant stay visible in the old tena
 | S1 | Crawler redirect SSRF + header leak | High | P0-1 · **resolved 2026-12-03** |
 | S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0-3 · **resolved 2026-12-03** |
 | S13 | Source removal did not revoke indexed content (added 2026-12-03) | High | P0-4 · **resolved 2026-12-03** |
+| S14 | Cross-tenant dataset existence revealed by denial wording (added 2026-12-03) | Low | P2 (with G3) |
 | S5 | Unguarded concurrent syncs (index integrity) | Medium | P0-2 · **resolved 2026-12-03** (P0-2) |
 | S2 | Rate limiter per-process / proxy-naive | Medium | P1 |
 | S3 | No enforced retention / erasure | Medium | P1 |

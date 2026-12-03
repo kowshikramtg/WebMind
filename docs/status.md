@@ -27,6 +27,7 @@ code exists but was not exercised in the author's environment.
 | Docker image / Compose | Written, **not built here** (no Docker available); CI builds the image |
 | Sync coordination: database leases, heartbeat, stuck-job recovery, scheduler leader election | Done; tested on SQLite with threads and separate processes (`tests/integration/test_sync_leases.py`). PostgreSQL variants of the same tests run in CI only |
 | Telemetry (OpenTelemetry), Celery/Redis jobs, S3 storage, OpenSearch, Debezium CDC | **Not implemented**: syncs run inside WebMind processes (scheduler, webhooks, CLI), coordinated by database leases. The config reserves the telemetry section but it does nothing. |
+| `webmind policy explain` (current policy model; documents and dataset fields) | Done; tested against the live API for every persona and target of the demo access matrix (`tests/security/test_policy_explain.py`) |
 | Schema migrations (Alembic, `webmind migrate`, 0.1 adoption) | Done; tested on SQLite with a real 0.1 database (`tests/integration/test_migrations.py`); PostgreSQL migration tests run in CI only |
 | PostgreSQL RLS, load testing, groundedness eval | **Not implemented** |
 | Natural-language understanding without an LLM | Rule-based: covers common phrasing in English (dates, grouping, metrics, follow-ups); unusual phrasing needs an LLM planner |

@@ -64,8 +64,8 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 **Goal:** every existing promise is actually true and safely upgradable, before anything new is built on it.
 
 **Progress (2026-12-03, uncommitted working tree):**
-- **Done:** P0-3, P0-4 (new: source removal), P0-1, P1-1 and P0-2.
-- **Remaining:** G0 and C0.
+- **Done:** P0-3, P0-4 (new: source removal), P0-1, P1-1, P0-2 and G0.
+- **Remaining:** C0.
 
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 | **P0-4** (new, LB) · **done** | Source removed from configuration: its indexed content is hidden from every retrieval path (kept on disk, restored by re-adding) | S | `test_source_removal.py` |
 | P1-1 · **done** | Alembic migrations, 0.1 baseline, `webmind migrate` | M | Audit acceptance criteria; also stores the policy hash table used by P0-3 |
 | P0-2 · **done** | Sync lease + stuck-job reaper | M | Audit acceptance criteria (met on SQLite; PostgreSQL in CI) |
-| **G0** (new) | `webmind policy explain` on the **current** model: given roles/attributes/user and a resource URI or dataset/column, print the decision and the rule that decided it | S | Explains each persona/resource cell of the demo access matrix (`verify_access_matrix.py`) identically to the live API |
+| **G0** (new) · **done** | `webmind policy explain` on the **current** model: given roles/attributes/user and a resource URI or dataset/column, print the decision and the rule that decided it | S | Explains each persona/resource cell of the demo access matrix (`verify_access_matrix.py`) identically to the live API |
 | C0 (new) | Reserve `version: 1` and `policy_model: 1` config keys (accepted, defaulted, documented) | S | Old configs load unchanged; new keys validated |
 
 **Exit criteria:**

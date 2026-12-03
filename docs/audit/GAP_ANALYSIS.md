@@ -63,6 +63,8 @@ Each gap is measured against that statement. "Fact" lines are verified; "Assessm
 - **Assessment:** universities and enterprises already run OIDC (Entra ID, Okta, Keycloak, Shibboleth via OIDC bridges). JWKS support would let the host app forward the user's existing ID/access token, which removes the need for a token-minting endpoint and is the single largest integration-friction reducer for authenticated deployments.
 
 ### F6. Administration surface (medium)
+
+> *2026-12-03:* `webmind policy explain` now exists, for the CLI and the current policy model (product roadmap G0). The admin API endpoint, simulate, who-can-access and diff are still open (product G4).
 - **Fact:** there is no admin UI. Policies, datasets and sources are YAML; the admin API covers sync, re-embed, audit and sync status.
 - **Missing:**
   - Config reload without restart.

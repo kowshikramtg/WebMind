@@ -212,7 +212,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
 | P2-5 | Token-aware chunking + context budget | character chunks → token approximation, per-model budget | Unit tests: chunk sizes within ±10% of target tokens; prompt never exceeds the configured window |
 | P2-6 | `webmind worker` + DB job table | in-process tasks → optional separate worker | Sync continues while the API restarts; job states are correct |
 | P2-7 | S3-compatible object store (`[s3]`) | local only → `ObjectStore` S3 impl | MinIO-compatible test (CI service) for CAS + exports |
-| P2-8 | Policy explain/simulate | none → `POST /v1/admin/policy/explain`, `webmind policy explain` | Returns the matching rule/capability for allow and deny on fixtures |
+| P2-8 | Policy explain/simulate (*`webmind policy explain` on the current model done 2026-12-03 as product G0; the API endpoint and simulate/who/diff remain*) | none → `POST /v1/admin/policy/explain`, `webmind policy explain` | Returns the matching rule/capability for allow and deny on fixtures |
 | P2-9 | Error contract | `{detail}` → `{code,message,request_id}` with stable codes; SDKs expose typed errors | SDK tests branch on codes |
 | P2-10 | React SDK browser tests | SSR only → Playwright/CDP hydration + interaction tests in CI (headless Chrome) | Send, stream, export menu and theme verified in CI |
 | P2-11 | Accessibility check | manual → axe-core run in the browser test job | Zero serious/critical violations |

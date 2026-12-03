@@ -513,7 +513,8 @@ To catch retrieval regressions, keep a small question set and run `webmind eval 
 - [ ] WebMind runs behind TLS (reverse proxy). Use `webmind serve --proxy-headers` with `FORWARDED_ALLOW_IPS` set to your proxy.
 - [ ] `server.admin_api_key` is set (or left unset to disable admin endpoints).
 - [ ] Back up the metadata database and `data/objects` (see [docs/deployment.md](docs/deployment.md)).
-- [ ] `webmind doctor` reports no problems. Ask a few restricted questions as anonymous and as each role.
+- [ ] `webmind doctor` reports no problems. Ask a few restricted questions as anonymous and as each role, and check
+      unexpected answers with `webmind policy explain` (see [docs/security](docs/security/README.md)).
 - [ ] Review `GET /v1/admin/audit?decision=deny` periodically.
 
 ## 10. Troubleshooting

@@ -81,13 +81,19 @@ def build_connector(cfg: WebMindConfig, source: SourceConfig) -> SourceConnector
     raise ConnectorError(f"unsupported source type: {source.type}")  # pragma: no cover
 
 
-def access_for(source: SourceConfig, uri: str, public_url: str | None) -> dict[str, Any]:
-    """Resolve the access rule for a resource: first matching path rule, else source default."""
-    for rule in source.path_rules:
+def access_rule_for(source: SourceConfig, uri: str, public_url: str | None) -> tuple[dict[str, Any], str]:
+    """The access rule for a resource and where it comes from: the first matching path rule, else the
+    source default. This is the only implementation of path-rule matching (``access_for`` uses it)."""
+    for i, rule in enumerate(source.path_rules):
         rx = re.compile(rule.pattern)
         if rx.search(uri) or (public_url and rx.search(public_url)):
-            return rule.access.model_dump()
-    return source.access.model_dump()
+            return rule.access.model_dump(), f"sources[{source.id}].path_rules[{i}] (pattern {rule.pattern!r})"
+    return source.access.model_dump(), f"sources[{source.id}].access (source default)"
+
+
+def access_for(source: SourceConfig, uri: str, public_url: str | None) -> dict[str, Any]:
+    """Resolve the access rule for a resource: first matching path rule, else source default."""
+    return access_rule_for(source, uri, public_url)[0]
 
 
 # Bump when ``access_for`` semantics change, so stored rules are re-derived everywhere.

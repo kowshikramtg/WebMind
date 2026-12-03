@@ -233,6 +233,7 @@ Then validate and start:
 webmind doctor        # checks config, database, LLM, sources, datasets
 webmind index         # first ingestion
 webmind serve
+webmind policy explain --anonymous --resource about.html   # why a user can (not) see something
 ```
 
 ### 7. Embed the assistant
