@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from webmind.cli.main import main as cli
 from webmind.core.config import config_from_dict
@@ -476,12 +476,21 @@ def _pg_managed(obj, name, type_, reflected, compare_to) -> bool:  # noqa: ANN00
 @pytest.mark.postgres
 @pg
 def test_postgres_0_1_database_is_adopted_with_its_data(pg_db):
-    # Exactly what 0.1's Database.create_schema() did on PostgreSQL: create_all + the keyword-index DDL.
+    # What 0.1's Database.create_schema() did on PostgreSQL: create_all + the keyword-index DDL, limited to the
+    # tables 0.1 had (frozen in 0001_baseline.TABLES). Later tables, such as sync_leases from 0002, must not exist.
     rev = m._script(None).get_revision(m.BASELINE_REVISION)
-    Base.metadata.create_all(pg_db.engine)
+    legacy_tables = rev.module.TABLES
+    for name, columns in legacy_tables.items():  # guard: today's model of every 0.1 table is still the 0.1 shape
+        assert sorted(c.name for c in Base.metadata.tables[name].columns) == sorted(columns), name
+    Base.metadata.create_all(pg_db.engine, tables=[Base.metadata.tables[name] for name in legacy_tables])
     with pg_db.engine.begin() as conn:
         for stmt in rev.module.POSTGRES_FTS:
             conn.execute(text(stmt))
+    with pg_db.engine.connect() as conn:
+        present = set(inspect(conn).get_table_names())
+    assert present == set(legacy_tables), present ^ set(legacy_tables)  # exactly the 0.1 tables
+    assert "sync_leases" not in present and "alembic_version" not in present
+    with pg_db.engine.begin() as conn:
         conn.execute(text("INSERT INTO tenants (id, name, created_at) VALUES ('default', 'default', now())"))
         conn.execute(
             text(
@@ -499,11 +508,22 @@ def test_postgres_0_1_database_is_adopted_with_its_data(pg_db):
     assert m.schema_status(pg_db).state == "unversioned"
     with pytest.raises(m.DatabaseSchemaError, match="pending migration"):
         m.ensure_schema(pg_db)  # adopts at the baseline, then refuses to apply later migrations silently
-    m.migrate(pg_db)
+    adopted = m.schema_status(pg_db)
+    assert adopted.state == "outdated" and adopted.current == m.BASELINE_REVISION
+    assert "0002_sync_leases" in adopted.pending
+    report = m.migrate(pg_db)
+    assert report.applied == list(adopted.pending) and report.after.state == "current"
     with pg_db.engine.connect() as conn:
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
+        leases = {c["name"] for c in inspect(conn).get_columns("sync_leases")}  # created by 0002, not pre-existing
+        assert leases == {c.name for c in Base.metadata.tables["sync_leases"].columns}
+        assert conn.execute(text("SELECT count(*) FROM sync_leases")).scalar() == 0
         assert (
             conn.execute(text("SELECT count(*) FROM chunks WHERE tsv @@ to_tsquery('english', 'admission')")).scalar()
             == 1
         )
         assert conn.execute(text("SELECT uri FROM resources")).scalar() == "a.html"
+        assert conn.execute(text("SELECT id, name FROM tenants")).all() == [("default", "default")]
+        assert conn.execute(text("SELECT id, resource_id, text FROM chunks")).all() == [
+            ("c1", "r1", "admission requirements")
+        ]
