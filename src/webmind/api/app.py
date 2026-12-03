@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from webmind.core.config import WebMindConfig
+from webmind.core.config_service import ConfigService
 from webmind.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -74,6 +75,11 @@ class AdminSyncRequest(BaseModel):
     rebuild: bool = False
 
 
+class ConfigCandidate(BaseModel):
+    content: str = Field(max_length=1_000_000, description="Candidate YAML for the target file")
+    target: str | None = Field(default=None, max_length=255, description="Main file (default) or webmind.d/<name>.yaml")
+
+
 class WebhookRequest(BaseModel):
     uris: list[str] | None = Field(default=None, max_length=1000)
 
@@ -107,7 +113,12 @@ class RateLimiter:
 # --------------------------------------------------------------------- app
 
 
-def create_app(config: WebMindConfig | None = None, *, runtime: WebMindRuntime | None = None) -> FastAPI:
+def create_app(
+    config: WebMindConfig | None = None,
+    *,
+    runtime: WebMindRuntime | None = None,
+    config_service: ConfigService | None = None,
+) -> FastAPI:
     if runtime is None:
         if config is None:
             raise ConfigurationError("create_app needs a config or a runtime")
@@ -378,6 +389,68 @@ def create_app(config: WebMindConfig | None = None, *, runtime: WebMindRuntime |
                     for e in rows
                 ]
             }
+
+    # -- configuration (read-only: there is no hot reload, so changes are applied on the host) ---------------
+    def _config_problem(exc: ConfigurationError) -> JSONResponse:
+        problems = getattr(exc, "problems", None)
+        if problems is not None:  # validation errors: locations and types only, never values
+            return JSONResponse({"valid": False, "problems": problems}, status_code=422)
+        return JSONResponse({"valid": False, "problems": [{"path": "", "type": "invalid", "detail": str(exc)}]}, 422)
+
+    @app.get("/v1/admin/config", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_config() -> dict[str, Any]:
+        """The running effective configuration (sensitive values masked) and whether the files now differ."""
+        body: dict[str, Any] = {
+            "contract": {"version": cfg.version, "policy_model": cfg.policy_model},
+            "effective": ConfigService.effective(cfg),
+            "findings": [str(f) for f in ConfigService.check(cfg)],
+            "files": None,
+            "on_disk_differs": None,
+        }
+        if config_service is not None:
+            try:
+                loaded = await asyncio.to_thread(config_service.load)
+                body["files"] = [ConfigService._label(f, loaded.files[0]) for f in loaded.files]
+                body["on_disk_differs"] = loaded.config.model_dump() != cfg.model_dump()
+            except ConfigurationError:
+                body["on_disk_differs"] = True
+                body["on_disk_valid"] = False
+        rt.audit.record(None, "admin:config:show", decision="allow", tenant_id="system")
+        return body
+
+    @app.post("/v1/admin/config/validate", tags=["admin"], dependencies=[Depends(admin)], response_model=None)
+    async def admin_config_validate(body: ConfigCandidate) -> dict[str, Any] | JSONResponse:
+        if config_service is None:
+            raise HTTPException(status_code=409, detail="the running configuration was not loaded from files")
+        try:
+            plan = await asyncio.to_thread(config_service.plan, body.content, target=body.target, allow_include=False)
+        except ConfigurationError as exc:
+            rt.audit.record(None, "admin:config:validate", decision="deny", reason="invalid", tenant_id="system")
+            return _config_problem(exc)
+        rt.audit.record(None, "admin:config:validate", decision="allow", tenant_id="system")
+        return {"valid": not plan.blocked, "findings": [str(f) for f in plan.findings]}
+
+    @app.post("/v1/admin/config/plan", tags=["admin"], dependencies=[Depends(admin)], response_model=None)
+    async def admin_config_plan(body: ConfigCandidate) -> dict[str, Any] | JSONResponse:
+        """Which settings would change and what they need. Values are never returned over HTTP (a candidate's
+        ${VAR} placeholders resolve against the server's environment); use `webmind config plan` on the host."""
+        if config_service is None:
+            raise HTTPException(status_code=409, detail="the running configuration was not loaded from files")
+        try:
+            plan = await asyncio.to_thread(config_service.plan, body.content, target=body.target, allow_include=False)
+        except ConfigurationError as exc:
+            rt.audit.record(None, "admin:config:plan", decision="deny", reason="invalid", tenant_id="system")
+            return _config_problem(exc)
+        rt.audit.record(
+            None, "admin:config:plan", decision="allow", tenant_id="system", details={"target": plan.target}
+        )
+        return {
+            "target": plan.target,
+            "valid": not plan.blocked,
+            "requires": plan.requires,
+            "changes": [{"path": c.path, "requires": list(c.requires)} for c in plan.changes],
+            "findings": [str(f) for f in plan.findings],
+        }
 
     @app.get("/v1/admin/sync/status", tags=["admin"], dependencies=[Depends(admin)])
     async def admin_sync_status(tenant: str | None = None) -> dict[str, Any]:

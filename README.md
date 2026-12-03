@@ -236,6 +236,7 @@ webmind doctor        # checks config, database, LLM, sources, datasets
 webmind index         # first ingestion
 webmind serve
 webmind policy explain --anonymous --resource about.html   # why a user can (not) see something
+webmind config show --origins                              # effective configuration (secrets masked) and where each key came from
 ```
 
 ### 7. Embed the assistant

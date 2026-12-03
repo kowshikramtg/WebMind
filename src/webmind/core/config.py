@@ -13,10 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
-
-from webmind.core.errors import ConfigurationError
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _ID_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}$"
@@ -597,38 +594,18 @@ def load_dotenv(path: Path) -> None:
 
 
 def config_from_dict(data: dict[str, Any], base_dir: str | Path = ".") -> WebMindConfig:
-    if isinstance(data, dict):
-        for key in ("version", "policy_model"):
-            # Checked before env substitution: `version: ""` is an explicit, invalid value, whereas
-            # `version: ${UNSET_VAR:-}` is "not configured" (empty env values are dropped below, as for every key).
-            if data.get(key) == "":
-                raise ConfigurationError(
-                    f"invalid WebMind configuration: `{key}` is empty; remove it (it then defaults to 1) or set it to 1"
-                )
-    missing: list[str] = []
-    data = _substitute_env(data or {}, missing)
-    data = _drop_empty_secrets(data)
-    try:
-        cfg = WebMindConfig.model_validate({**data, "base_dir": str(Path(base_dir).resolve())})
-    except Exception as exc:  # pydantic.ValidationError
-        hint = f" (unset environment variables: {', '.join(sorted(set(missing)))})" if missing else ""
-        raise ConfigurationError(f"invalid WebMind configuration{hint}:\n{exc}") from exc
-    return cfg
+    """Validate a configuration mapping (``${VAR}`` substitution included). Delegates to ConfigService."""
+    from webmind.core.config_service import ConfigService
+
+    return ConfigService.build(data, base_dir)
 
 
 def load_config(path: str | Path | None = None) -> WebMindConfig:
-    """Load configuration from ``path`` (or $WEBMIND_CONFIG, or ./webmind.yaml)."""
-    p = Path(path or os.environ.get("WEBMIND_CONFIG", "webmind.yaml"))
-    if not p.is_file():
-        raise ConfigurationError(f"configuration file not found: {p}")
-    load_dotenv(p.parent / ".env")
-    try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigurationError(f"could not parse {p}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigurationError(f"{p} must contain a YAML mapping")
-    return config_from_dict(data, base_dir=p.parent)
+    """Load configuration from ``path`` (or $WEBMIND_CONFIG, or ./webmind.yaml). Delegates to ConfigService,
+    which also merges ``webmind.d/`` fragments, ``!include`` files and ``WEBMIND__`` overrides when present."""
+    from webmind.core.config_service import ConfigService
+
+    return ConfigService(path).load().config
 
 
 def parse_iso_date(value: Any) -> date | None:

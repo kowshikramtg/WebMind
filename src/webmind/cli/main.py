@@ -169,9 +169,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from webmind.api.app import create_app
+    from webmind.core.config_service import ConfigService
 
-    cfg = _load(args)
-    app = create_app(cfg)
+    service = ConfigService(args.config)
+    cfg = service.load().config
+    app = create_app(cfg, config_service=service)
     host = args.host or cfg.server.host
     port = args.port or cfg.server.port
     if host not in ("127.0.0.1", "localhost", "::1") and cfg.server.admin_api_key is None:
@@ -269,6 +271,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         cfg = _load(args)
         ok(f"configuration valid ({args.config})")
+        from webmind.core.config_service import ConfigService
+
+        files = ConfigService(args.config).files()
+        if len(files) > 1:
+            ok("configuration files: " + ", ".join(ConfigService._label(f, files[0]) for f in files))
+        for finding in ConfigService.check(cfg):
+            (bad if finding.severity == "error" else warn)(f"configuration {finding}")
         given = cfg.model_fields_set
         ok(
             f"configuration contract: version {cfg.version} ({'explicit' if 'version' in given else 'default'}), "
@@ -467,6 +476,77 @@ def cmd_policy_explain(args: argparse.Namespace) -> int:
     return 0 if exp.allowed else 1
 
 
+def _print_plan(plan: Any) -> None:
+    print(f"target    {plan.target}")
+    if not plan.changes:
+        print("changes   none")
+    else:
+        print(f"changes   {len(plan.changes)} (takes effect after: {', '.join(plan.requires)})")
+        for c in plan.changes:
+            print(f"  {c.path}: {c.before!r} -> {c.after!r}   [{', '.join(c.requires)}]")
+    for f in plan.findings:
+        print(f"  {f}")
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    """Show, validate, plan and apply configuration through ConfigService.
+    Exit codes: 0 ok, 1 not applied (missing --yes) or blocking findings, 2 invalid configuration."""
+    from webmind.core.config_service import ConfigService, sha256_of
+
+    service = ConfigService(args.config)
+    action = args.config_command
+    if action == "show":
+        loaded = service.load()
+        cfg = loaded.config
+        data = {
+            "files": [ConfigService._label(f, loaded.files[0]) for f in loaded.files],
+            "contract": {"version": cfg.version, "policy_model": cfg.policy_model},
+            "effective": ConfigService.effective(cfg),
+            "findings": [str(f) for f in loaded.findings],
+        }
+        if args.origins:
+            data["origins"] = loaded.origins
+        print(json.dumps(data, indent=2, default=str) if args.json else yaml.safe_dump(data, sort_keys=False))
+        return 0
+    if action == "validate":
+        if args.candidate:
+            findings = service.plan(Path(args.candidate).read_text(encoding="utf-8"), target=args.target).findings
+        else:
+            findings = service.load().findings
+        for f in findings:
+            print(f)
+        blocking = any(f.severity == "error" for f in findings)
+        print("configuration invalid" if blocking else "configuration valid")
+        return 1 if blocking else 0
+    candidate = Path(args.candidate).read_text(encoding="utf-8")
+    plan = service.plan(candidate, target=args.target)
+    _print_plan(plan)
+    if action == "plan":
+        return 1 if plan.blocked else 0
+    # apply
+    if plan.blocked:
+        print("not applied: fix the errors above", file=sys.stderr)
+        return 1
+    if not plan.changes:
+        print("nothing to apply")
+        return 0
+    if not args.yes:
+        print("not applied: re-run with --yes to write this change", file=sys.stderr)
+        return 1
+    target = service._target(args.target)
+    result = service.apply(
+        candidate, target=args.target, expected_sha256=sha256_of(target) if target.exists() else None
+    )
+    print(f"written   {result.written}")
+    if result.backup:
+        print(f"previous  {result.backup}")
+    print(
+        "restart WebMind for the change to take effect"
+        + ("; then run `webmind index --rebuild` (re-index required)" if "reindex" in plan.requires else "")
+    )
+    return 0
+
+
 def cmd_connectors(args: argparse.Namespace) -> int:
     if args.action == "list":
         cfg = _load(args)
@@ -499,11 +579,13 @@ def cmd_connectors(args: argparse.Namespace) -> int:
         print(f"source '{args.id}' already exists", file=sys.stderr)
         return 1
     raw.setdefault("sources", []).append(entry)
-    from webmind.core.config import config_from_dict
+    from webmind.core.config_service import ConfigService
 
-    config_from_dict(raw, base_dir=path.parent)  # validate before writing
+    service = ConfigService(path)
+    candidate = yaml.safe_dump(raw, sort_keys=False)
+    service.plan(candidate)  # validates the whole configuration set (fragments included) before anything is written
     shutil.copyfile(path, path.with_suffix(path.suffix + ".bak"))
-    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    service.apply(candidate)  # atomic write; the previous version is also kept under .webmind/history/
     print(f"added source '{args.id}' (backup: {path.name}.bak; note: YAML comments are not preserved)")
     return 0
 
@@ -610,6 +692,24 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--sql", action="store_true", help="print the SQL pending migrations would run; apply nothing")
     sp.add_argument("--no-backup", action="store_true", help="skip the SQLite backup copy taken before upgrades")
     sp.set_defaults(func=cmd_migrate)
+
+    sp = sub.add_parser("config", help="show, validate, plan and apply configuration")
+    config_sub = sp.add_subparsers(dest="config_command", required=True)
+    csp = with_config(config_sub.add_parser("show", help="effective configuration (sensitive values masked)"))
+    csp.add_argument("--origins", action="store_true", help="also show which file or variable set each key")
+    csp.add_argument("--json", action="store_true")
+    csp.set_defaults(func=cmd_config)
+    for name, text in (
+        ("validate", "validate the configuration set, or the set with --with replacing --target"),
+        ("plan", "show what replacing --target with --with would change (writes nothing)"),
+        ("apply", "validate, then atomically replace --target with --with (keeps the previous version)"),
+    ):
+        csp = with_config(config_sub.add_parser(name, help=text))
+        csp.add_argument("--with", dest="candidate", required=name != "validate", help="candidate YAML file")
+        csp.add_argument("--target", help="file to replace: the main file (default) or webmind.d/<name>.yaml")
+        if name == "apply":
+            csp.add_argument("--yes", action="store_true", help="write the change (otherwise only the plan is shown)")
+        csp.set_defaults(func=cmd_config)
 
     sp = sub.add_parser("policy", help="inspect authorization decisions")
     policy_sub = sp.add_subparsers(dest="policy_command", required=True)

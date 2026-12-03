@@ -26,6 +26,8 @@ Status: design · 2026-12-02 · Related: [INTEGRATION_CONTRACT](INTEGRATION_CONT
   - An atomic **apply**: write a temp file, fsync, rename, and keep the previous revision in `.webmind/history/`.
 - **The UI never holds state that YAML cannot express.** A GitOps user and a UI user can work on the same deployment. The UI writes only managed fragments (`webmind.d/10-connections.yaml`, `webmind.d/20-assistant.yaml`) and never rewrites the hand-written `webmind.yaml`. Fragments merge deterministically by filename. Conflicting keys are a validation error that names both files.
 
+> **Implementation status (C1, 2026-12-03):** the `ConfigService` stages load, fragments, `!include`, `WEBMIND__` overrides, schema and semantic validation, plan and atomic apply with history are implemented (`webmind config …`, read-only `/v1/admin/config*`). Policy lint, secret providers and live connection checks belong to G4, C2 and C3. **Hot reload is not implemented yet (C1b):** every applied change currently needs a restart, and `plan` reports that.
+
 **Reload semantics:**
 
 | Change | Applied by |

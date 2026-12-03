@@ -19,6 +19,8 @@ Admin endpoints use `X-WebMind-Admin-Key` and are disabled unless `server.admin_
 | `GET /v1/health`, `/v1/health/ready` | Liveness; readiness checks the database and keyword index. |
 | `POST /v1/webhooks/{source_id}` | HMAC-signed (`X-WebMind-Signature: sha256=<hex>`); body `{"uris": [...]}` optional. |
 | `POST /v1/admin/sync`, `/v1/admin/reembed`, `GET /v1/admin/audit`, `GET /v1/admin/sync/status` | Admin key required. |
+| `GET /v1/admin/config` | Admin key. The running effective configuration (sensitive values masked), its `version`/`policy_model`, the files it came from, semantic findings, and `on_disk_differs` (the files changed since start; a restart applies them). |
+| `POST /v1/admin/config/validate`, `POST /v1/admin/config/plan` | Admin key. Body `{content, target?}`: a candidate for the main file or a `webmind.d` fragment. Returns validity, findings, and for `plan` the changed setting **paths** and what they need. **Values are never returned:** `${VAR}` placeholders resolve against the server's environment. Invalid candidates get `422` with error locations and types only. `!include` is not allowed in candidates. There is no HTTP `apply` (no hot reload yet): apply on the host with `webmind config apply`. `409` if the server was not started from configuration files. |
 | `GET /v1/widget.js` | The embeddable widget. |
 
 Status codes: `401` bad/missing credentials, `403` missing capability, `404` unknown or

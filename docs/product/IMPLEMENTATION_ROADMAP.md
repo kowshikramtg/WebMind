@@ -18,7 +18,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer). **LB
 | N4 | No deny, exceptions, user grants or expiry; equality-only row rules | `AccessRule`, `RowFilterConfig` | Medium (product) | G2 |
 | N5 | No claim mapping (IdP groups → roles) | fixed `roles_claim` / `attributes_claim` | Medium (integration friction) | G1 |
 | N6 | Audit lacks the deciding policy version/statement | `security/audit.py` | Medium (governance) | G2 |
-| N7 | No shared validate/plan/apply engine for UI and API; secrets as plain env only | `cli/main.py` doctor is CLI-only | Medium (product) | C1, C2 |
+| N7 | No shared validate/plan/apply engine for UI and API; secrets as plain env only (*engine done in C1; secrets remain C2*) | `cli/main.py` doctor is CLI-only | Medium (product) | C1, C2 |
 | N9 | **Removing a source from configuration left its content retrievable** (found while verifying P0-3) | Reproduced: source deleted from `sources:`, restart, then anonymous search/chat/listing still returned it | **High, P0** | P0-4 (done) |
 | N8 | No config `version:` key | `WebMindConfig` | Low, but must exist **before** the schema is frozen by a release | C0 (done) |
 
@@ -95,7 +95,8 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
-| C1 | **ConfigService:** load (file + `webmind.d/` fragments + `!include` policies + env overrides) → validate → semantic checks → plan (diff, re-index/restart flags) → atomic apply with history → hot reload; `webmind plan/apply`, `/v1/admin/config/*` | M | One code path used by CLI, API and `serve` (asserted by test); fragment conflicts name both files; apply is atomic under a simulated crash; hot reload of policies/assistant without dropped requests |
+| C1 · **done (core) 2026-12-03** | **ConfigService:** load (file + `webmind.d/` fragments + `!include` policies + env overrides) → validate → semantic checks → plan (diff, re-index/restart flags) → atomic apply with history → hot reload; `webmind plan/apply`, `/v1/admin/config/*` | M | One code path used by CLI, API and `serve` (asserted by test); fragment conflicts name both files; apply is atomic under a simulated crash; hot reload of policies/assistant without dropped requests |
+| C1b (new) | **Deferred from C1:** hot reload (atomic swap of policies/roles/assistant settings in a running server without dropped requests) and HTTP `POST /v1/admin/config/apply`. C1 delivered load/fragments/`!include`/env overrides/validate/semantic checks/plan/atomic apply with history, `webmind config`, and read-only admin endpoints. Hot reload changes the live authorization path, so it needs its own design (request draining, `ensure_access_current` on swap) | M | A policy edit applied over HTTP takes effect for new requests while in-flight requests finish on the old bundle; no request fails during the swap; the audit records the bundle version |
 | C2 | **Secrets:** `secret://` references, `env`/`file` providers, `webmind.secrets` plugin group, write-only API (`{set, fingerprint}`), redaction everywhere, credential-looking literals rejected in production | S | Grep-style test: secret values never appear in plan, diff, logs, audit, `doctor --json` or API responses |
 | C3 | **Connection tests:** `webmind connections add/test/list`, `/v1/admin/connections/*`; per-type checks from ONBOARDING_UX §3 (incl. read-only privilege inspection, never write probes) | M | Each documented failure state produces its documented message in tests |
 | P1-3 | Plugin registry + contract test kit (extended scope) | L | Audit criteria + a vector-store plugin returning a foreign id is dropped and audited |

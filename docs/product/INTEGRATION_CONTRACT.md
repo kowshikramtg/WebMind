@@ -101,7 +101,7 @@ Response:
 | Error body `{ "error": { "code": "forbidden.field", "message": "…", "request_id": "…" } }`; `detail` kept for one minor | Stable (new) |
 | `X-Request-ID` echoed on every response | Stable (new) |
 | `GET /v1/me` adds `policy_version`, `tenant_display_name` | Stable (additive) |
-| `POST /v1/admin/config/validate`, `/plan`, `/apply`, `GET /v1/admin/config` (secrets redacted) | Provisional (new) |
+| `POST /v1/admin/config/validate`, `/plan`, `GET /v1/admin/config` (secrets redacted; no values in plan responses) | Provisional (**done in C1**); `/apply` deferred to C1b with hot reload |
 | `POST /v1/admin/connections/{id}/test`, `GET /v1/admin/connections` | Provisional (new) |
 | `POST /v1/admin/policy/lint`, `/explain`, `/simulate`, `/who`, `/diff` | Provisional (new) |
 | `POST /v1/admin/users/{user_key}/forget`, `POST /v1/admin/maintenance` | Provisional (new) |

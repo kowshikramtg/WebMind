@@ -45,6 +45,57 @@ policy_model: 1     # access-policy semantics
 | `sources` | list of `website` / `filesystem` sources (below) |
 | `datasets` | list of structured datasets (below) |
 
+## Configuration files, fragments and overrides (ConfigService)
+
+`ConfigService` (`webmind.core.config_service`) is the single authority for configuration. It is used by:
+- the CLI (including `serve` and `doctor`);
+- the admin API;
+- the Python SDK;
+- the compatibility helpers `load_config` and `config_from_dict`.
+
+`WebMindConfig(...)` in code applies the same model rules. A configuration is assembled in this order:
+
+1. **Main file:** `--config`, else `$WEBMIND_CONFIG`, else `./webmind.yaml`. A `.env` next to it is loaded, and variables already set win.
+2. **Fragments:** `webmind.d/*.yaml` next to the main file, merged in filename order. Fragments add keys, and nested sections merge. **A key defined in two files is an error that names both files**: one file owns each setting, so nothing is silently overridden.
+3. **`!include <relative path or glob>`:** reads other `.yaml` files inside the configuration directory, for example `datasets: !include datasets/*.yaml`. A glob concatenates lists. Absolute paths, paths leaving the directory, non-YAML files and cycles are rejected.
+4. **`${VAR}` / `${VAR:-default}` substitution.** As before, an empty result counts as "not configured".
+5. **`WEBMIND__SECTION__KEY` environment overrides** (configuration files only). These are for container deployments and win over files. Only these scalar settings can be overridden; any other `WEBMIND__…` variable is an error, so a typo never passes silently:
+   - `app.environment`, `app.default_tenant`;
+   - `server.host`, `server.port`, `server.rate_limit_per_minute`;
+   - `database.url`, `database.auto_migrate`, `vector_store.provider`;
+   - `llm.provider`, `llm.model`, `llm.base_url`;
+   - `embeddings.provider`, `embeddings.model`, `embeddings.base_url`;
+   - `synchronization.scheduler`, `synchronization.lease_ttl_seconds`, `synchronization.lease_wait_seconds`.
+
+   For example, `WEBMIND__SERVER__PORT=9090` overrides `server.port`.
+6. **Schema validation and the `version`/`policy_model` contract,** then **semantic checks.** These warn about role names used in access rules or exemptions that no role defines; such a rule can never match.
+
+A project without `webmind.d/`, `!include` or `WEBMIND__` variables loads exactly as in 0.1.
+
+### Inspecting and changing configuration
+
+```bash
+webmind config show --origins            # effective configuration, sensitive values masked, and where each key came from
+webmind config validate                  # schema + semantic checks of the whole file set
+webmind config plan --with candidate.yaml                                  # what replacing webmind.yaml would change
+webmind config plan --with server.yaml --target webmind.d/20-server.yaml   # ... or one fragment (new or existing)
+webmind config apply --with candidate.yaml --yes                           # write it
+```
+
+**`plan`:**
+- Validates the whole candidate set and lists every changed setting with what it needs: `restart` always; `reindex` for embedding and chunking changes (then run `webmind index --rebuild`); `sync` for source changes.
+- Masks secrets, credential-like keys, source header values and passwords in URLs.
+
+**`apply`:**
+- Writes only with `--yes`.
+- Validates first and refuses on errors or on conflicts between files.
+- Writes atomically (temporary file, fsync, rename) and keeps the previous version under `.webmind/history/`.
+- Only targets the main file or a `webmind.d/*.yaml` fragment.
+
+`webmind connectors add` uses the same path.
+
+**Applied changes take effect when WebMind restarts. There is no hot reload in this version.**
+
 ## Providers
 
 - **No LLM** (`provider: none`): answers are deterministic extracts of the retrieved passages,
