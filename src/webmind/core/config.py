@@ -434,7 +434,35 @@ class TelemetryConfig(_Model):
     otlp_endpoint: str | None = None
 
 
+# Configuration contract. Version 1 is the 0.1 configuration schema; policy model 1 is the 0.1 access-rule
+# semantics. A key that is absent means 1; an explicit value must be a supported whole number.
+SUPPORTED_CONFIG_VERSIONS: tuple[int, ...] = (1,)
+SUPPORTED_POLICY_MODELS: tuple[int, ...] = (1,)
+_WHOLE_NUMBER = re.compile(r"\s*([0-9]+)\s*")
+
+
+def _contract_number(key: str, value: Any) -> int:
+    """Whole numbers only. Digit strings are accepted because ``${ENV}`` substitution always yields text;
+    booleans, floats, null and anything else are rejected rather than coerced."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"`{key}` must be a whole number such as 1, not {value!r}")
+    if isinstance(value, str):
+        m = _WHOLE_NUMBER.fullmatch(value)
+        if m is None:
+            raise ValueError(f"`{key}` must be a whole number such as 1, not {value!r}")
+        return int(m.group(1))
+    return value
+
+
 class WebMindConfig(_Model):
+    version: int = Field(
+        default=1,
+        description="Configuration schema version. Absent means 1, the only version this WebMind supports.",
+    )
+    policy_model: int = Field(
+        default=1,
+        description="Access-policy semantics. Absent means 1, the only model implemented (policy model 2 is planned).",
+    )
     app: AppConfig = Field(default_factory=AppConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
@@ -454,6 +482,35 @@ class WebMindConfig(_Model):
 
     # Directory the config file was loaded from; relative paths resolve against it.
     base_dir: str = Field(default=".", exclude=True)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _version(cls, value: Any) -> int:
+        n = _contract_number("version", value)
+        if n not in SUPPORTED_CONFIG_VERSIONS:
+            supported = ", ".join(map(str, SUPPORTED_CONFIG_VERSIONS))
+            why = (
+                "configuration versions start at 1"
+                if n < 1
+                else "it was written for a newer WebMind: upgrade WebMind, or write the file for version 1"
+            )
+            raise ValueError(f"configuration `version: {n}` is not supported (supported: {supported}); {why}")
+        return n
+
+    @field_validator("policy_model", mode="before")
+    @classmethod
+    def _policy_model(cls, value: Any) -> int:
+        n = _contract_number("policy_model", value)
+        if n not in SUPPORTED_POLICY_MODELS:
+            supported = ", ".join(map(str, SUPPORTED_POLICY_MODELS))
+            why = (
+                "policy model 2 is planned but not implemented in this WebMind" if n > 1 else "policy models start at 1"
+            )
+            raise ValueError(
+                f"`policy_model: {n}` is not supported (supported: {supported}); {why}. "
+                "Remove the key or set `policy_model: 1`"
+            )
+        return n
 
     @model_validator(mode="after")
     def _check(self) -> WebMindConfig:
@@ -540,6 +597,14 @@ def load_dotenv(path: Path) -> None:
 
 
 def config_from_dict(data: dict[str, Any], base_dir: str | Path = ".") -> WebMindConfig:
+    if isinstance(data, dict):
+        for key in ("version", "policy_model"):
+            # Checked before env substitution: `version: ""` is an explicit, invalid value, whereas
+            # `version: ${UNSET_VAR:-}` is "not configured" (empty env values are dropped below, as for every key).
+            if data.get(key) == "":
+                raise ConfigurationError(
+                    f"invalid WebMind configuration: `{key}` is empty; remove it (it then defaults to 1) or set it to 1"
+                )
     missing: list[str] = []
     data = _substitute_env(data or {}, missing)
     data = _drop_empty_secrets(data)

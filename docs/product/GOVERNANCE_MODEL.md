@@ -56,8 +56,8 @@ users into WebMind".
 v2 is **additive**. Every 0.1 configuration remains valid and compiles into the same internal form (§7).
 
 ```yaml
+policy_model: 2                         # top-level key (C0). Absent = 1 (0.1 semantics, see §7); 2 is not implemented yet
 security:
-  policy_model: 2                       # absent = 1 (0.1 semantics, see §7)
   tenants:
     acme:
       issuers: ["https://login.acme.example/"]     # tokens for tenant acme must come from here

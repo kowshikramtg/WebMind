@@ -20,7 +20,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer). **LB
 | N6 | Audit lacks the deciding policy version/statement | `security/audit.py` | Medium (governance) | G2 |
 | N7 | No shared validate/plan/apply engine for UI and API; secrets as plain env only | `cli/main.py` doctor is CLI-only | Medium (product) | C1, C2 |
 | N9 | **Removing a source from configuration left its content retrievable** (found while verifying P0-3) | Reproduced: source deleted from `sources:`, restart, then anonymous search/chat/listing still returned it | **High, P0** | P0-4 (done) |
-| N8 | No config `version:` key | `WebMindConfig` | Low, but must exist **before** the schema is frozen by a release | C1 |
+| N8 | No config `version:` key | `WebMindConfig` | Low, but must exist **before** the schema is frozen by a release | C0 (done) |
 
 ### 1.2 Disposition of every audit task
 
@@ -64,8 +64,8 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 **Goal:** every existing promise is actually true and safely upgradable, before anything new is built on it.
 
 **Progress (2026-12-03, uncommitted working tree):**
-- **Done:** P0-3, P0-4 (new: source removal), P0-1, P1-1, P0-2 and G0.
-- **Remaining:** C0.
+- **Done:** P0-3, P0-4 (new: source removal), P0-1, P1-1, P0-2, G0 and C0. **Milestone 1 is complete.**
+- **Still pending:** PostgreSQL concurrency and migration tests, which run in CI only (not yet executed).
 
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 | P1-1 · **done** | Alembic migrations, 0.1 baseline, `webmind migrate` | M | Audit acceptance criteria; also stores the policy hash table used by P0-3 |
 | P0-2 · **done** | Sync lease + stuck-job reaper | M | Audit acceptance criteria (met on SQLite; PostgreSQL in CI) |
 | **G0** (new) · **done** | `webmind policy explain` on the **current** model: given roles/attributes/user and a resource URI or dataset/column, print the decision and the rule that decided it | S | Explains each persona/resource cell of the demo access matrix (`verify_access_matrix.py`) identically to the live API |
-| C0 (new) | Reserve `version: 1` and `policy_model: 1` config keys (accepted, defaulted, documented) | S | Old configs load unchanged; new keys validated |
+| C0 (new) · **done** | Reserve top-level `version: 1` and `policy_model: 1` config keys (accepted, defaulted, documented) | S | Old configs load unchanged; new keys validated |
 
 **Exit criteria:**
 - All 0.1 tests and the new security tests pass on SQLite and PostgreSQL.

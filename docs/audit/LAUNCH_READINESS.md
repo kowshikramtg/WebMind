@@ -49,7 +49,7 @@ A 404 does not guarantee availability: PyPI can block names that are too similar
 | B9 | Generic database-rows / HTTP sources | "Dynamic data platforms" is a headline use case with no ingestion path | P1-4 |
 | B10 | Policy tightening ignored for unchanged indexed content *(added 2026-12-03)* | Access revocation silently fails (SECURITY S12) | P0-3 · **resolved 2026-12-03** (uncommitted) |
 | B12 | Source removal did not revoke indexed content *(added 2026-12-03)* | Removing a source silently left it searchable (SECURITY S13) | P0-4 · **resolved 2026-12-03** (uncommitted) |
-| B11 | Stable error contract + config `version` key *(added 2026-12-03)* | Must exist before the public API and schema are frozen by a release | product roadmap X1, C0 |
+| B11 | Stable error contract + config `version` key *(added 2026-12-03; version keys done 2026-12-03 as C0, error contract X1 still open)* | Must exist before the public API and schema are frozen by a release | product roadmap X1, C0 |
 
 The governance-v2, configuration-engine and onboarding blockers added by the product definition are listed in
 [docs/product/IMPLEMENTATION_ROADMAP.md](../product/IMPLEMENTATION_ROADMAP.md) §1.

@@ -14,8 +14,8 @@ items are designed here and scheduled in [IMPLEMENTATION_ROADMAP](IMPLEMENTATION
 | **Provisional** | `/v1/admin/*`, plugin ABCs (until 1.0), policy model 2 | May change in minors with a CHANGELOG entry; plugins declare the `webmind-plugin-api` version they target |
 | **Internal** | Everything not listed (`webmind.intelligence.*`, storage models, the generated widget internals) | No promise |
 
-- **Config schema:** carries `version:` (absent = 1). Every 0.x/1.x release reads every earlier config version.
-- **Policy model:** carries `policy_model:` (absent = 1).
+- **Config schema:** top-level `version:` (absent = 1). Every 0.x/1.x release reads every earlier config version, and rejects versions newer than it supports (implemented in C0).
+- **Policy model:** top-level `policy_model:` (absent = 1). Only model 1 exists today; an unsupported value is an error, never a silent fallback (implemented in C0).
 - **API:** a committed `openapi.json` snapshot is CI-checked.
 - **Python:** the public API is declared in `__all__`, and `py.typed` is shipped.
 

@@ -127,6 +127,8 @@ Everything is declared in `webmind.yaml`. Secrets use `${ENV_VAR}` and never liv
 
 ```yaml
 # webmind.yaml
+version: 1                                  # configuration contract (optional; absent means 1)
+policy_model: 1                             # access-policy semantics (optional; model 2 is not implemented)
 sources:                                    # unstructured content: pages, documents
   - id: website
     type: website                           # crawls sitemap + links on this host (robots.txt respected)

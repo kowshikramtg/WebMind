@@ -7,6 +7,25 @@ at startup. `${VAR}` and `${VAR:-default}` are replaced from the environment (an
 an empty value counts as "not configured". Relative paths resolve against the config file's
 directory.
 
+## Configuration contract: `version` and `policy_model`
+
+```yaml
+version: 1          # configuration schema version
+policy_model: 1     # access-policy semantics
+```
+
+| Key | Absent | Supported | Anything else |
+| --- | --- | --- | --- |
+| `version` | `1` | `1` (the current schema, unchanged since 0.1) | Rejected at load: the error names the value and the supported versions. A higher number means the file was written for a newer WebMind |
+| `policy_model` | `1` | `1` (the 0.1 access-rule semantics) | Rejected: **policy model 2 is planned but not implemented**, and setting `policy_model: 2` is an error rather than an opt-in |
+
+**Behaviour:**
+- **Existing files load unchanged.** A file without the keys behaves exactly like one with `version: 1` and `policy_model: 1`. `webmind init` writes both explicitly.
+- **Whole numbers only.** `1` and digit strings such as `"1"` are accepted, because `${VAR}` substitution produces text. `true`, `1.0`, `"v1"`, `null`, an explicit empty string `""`, lists and mappings are rejected; they are never coerced or silently replaced by the default.
+- **Unset environment variables.** `version: ${VAR:-}` with `VAR` unset counts as "not configured", like every other key, so the default `1` applies.
+- **Same rules everywhere.** The rules are part of the configuration model, so they apply identically to YAML files, `$WEBMIND_CONFIG`, environment substitution, the CLI, the Python SDK and `WebMindConfig(...)` in code.
+- **Visible in `doctor`.** It reports the contract and whether each value was explicit or defaulted, for example `configuration contract: version 1 (explicit), policy model 1 (default)`.
+
 | Section | Key options |
 | --- | --- |
 | `app` | `name`, `environment` (`development`/`staging`/`production`/`test`), `default_tenant` |
