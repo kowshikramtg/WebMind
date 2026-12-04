@@ -47,3 +47,10 @@ optional host authorization callback (see [configuration](configuration.md#polic
 [the integration contract](product/INTEGRATION_CONTRACT.md)). Denials keep their status codes: `404` for documents
 (their existence is never revealed), `403` for datasets and fields. Host-callback outcomes are audited as `host_authz`
 events (`GET /v1/admin/audit`).
+
+### Tenant-scoped governance
+
+With `security.tenants` configured, every token must carry the tenant claim of a configured tenant. A missing,
+malformed or unknown tenant answers `401`. Responses only ever contain the caller's tenant's documents and datasets.
+Another tenant's dataset answers `422` "unknown dataset", exactly like a dataset that does not exist. No endpoint
+accepts a tenant parameter for user requests; only the admin-key endpoint `GET /v1/admin/sync/status?tenant=` does.

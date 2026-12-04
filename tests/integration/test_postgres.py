@@ -153,3 +153,59 @@ async def test_governance_v2_on_postgresql(demo_dir, pg_schema):
         assert (await rt.datasets.query_records(who(rt, "x", ["employee"]), q)).rows == []  # missing attribute
     finally:
         await rt.close()
+
+
+async def test_tenant_governance_on_postgresql(demo_dir, pg_schema):
+    """G3 with a PostgreSQL metadata database and PostgreSQL datasets: two tenants with colliding role names,
+    tenant-scoped statements and row scopes, isolated on every path; no new schema revision."""
+    from tests.security.test_tenant_governance import GLOBEX_URL, REPORT, _rid, _visible, tenant_dict, who
+
+    from webmind.core.errors import AuthorizationError, NotFoundError, QueryValidationError
+    from webmind.intelligence.analytics import RecordQuery
+
+    url = _url_with_schema(pg_schema)
+    src = sqlite3.connect(demo_dir / "generated" / "records.db")
+    eng = create_engine(url)
+    with eng.begin() as c:
+        c.execute(
+            text(
+                "CREATE TABLE projects (id int, name text, department text, status text, created_at date, budget float)"
+            )
+        )
+        for row in src.execute("select * from projects"):
+            c.execute(
+                text("INSERT INTO projects VALUES (:a,:b,:c,:d,CAST(:e AS date),:f)"),
+                dict(zip("abcdef", row, strict=True)),
+            )
+    eng.dispose()
+    data = tenant_dict(demo_dir)
+    data["database"] = {"url": url}
+    data["datasets"] = [d for d in data["datasets"] if d["id"] in ("projects", "globex_projects")]
+    for ds in data["datasets"]:
+        ds["connection"] = url
+    rt = WebMindRuntime(config_from_dict(data, base_dir=demo_dir), llm=False, reranker=False)
+    await rt.initialize()
+    try:
+        await rt.sync()
+        with rt.db.engine.connect() as conn:  # G3 is configuration only: the schema stays at G2's head
+            assert (
+                conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+                == "0003_resource_native_metadata"
+            )
+        root, gus = who(rt, "root", ["admin"]), who(rt, "gus", ["editor"], tenant="globex")
+        assert all(not v.startswith("globex_docs:") for v in _visible(rt, root))
+        assert _visible(rt, gus) and all(v.startswith("globex_docs:") for v in _visible(rt, gus))
+        with pytest.raises(NotFoundError):
+            rt.resource_chunks(root, _rid(rt, "globex_docs", REPORT))
+        assert GLOBEX_URL in str(rt.resource_chunks(gus, _rid(rt, "globex_docs", REPORT))[0])
+        with pytest.raises(QueryValidationError, match="unknown dataset"):  # S14: same as a missing dataset
+            await rt.datasets.query_records(root, RecordQuery(dataset="globex_projects", columns=["name"]))
+        auditor = who(rt, "au", ["auditor"], tenant="globex")
+        rows = (
+            await rt.datasets.query_records(auditor, RecordQuery(dataset="globex_projects", columns=["status"]))
+        ).rows
+        assert rows and {r["status"] for r in rows} == {"completed"}
+        with pytest.raises(AuthorizationError, match="budget"):
+            await rt.datasets.query_records(gus, RecordQuery(dataset="globex_projects", columns=["budget"]))
+    finally:
+        await rt.close()

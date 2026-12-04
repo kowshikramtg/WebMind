@@ -281,6 +281,24 @@ gap let content of a source moved to another tenant stay visible in the old tena
 - **Labels (new, Low):** `webmind:label:*` metadata is set by whoever can publish to a source. `allow` statements that depend on labels are only as trustworthy as those authors; `policy validate` warns. Native ACLs can only narrow, so they carry no such risk.
 - **No caching:** neither the host callback nor policy decisions are cached between requests, so revocations apply to the next request (configuration changes after a restart).
 
+### Tenant-scoped governance (G3, 2026-12-04): security properties and decisions
+
+- **No cross-tenant governance:**
+  - Roles resolve only in the principal's tenant namespace.
+  - Statements come only from the principal's tenant, plus deny-only `all_tenants` baselines.
+  - Cross-tenant inheritance and cross-tenant references (statements, rules, exemptions) are configuration errors.
+  - Tests show that a globex `manager` token gets no capabilities, even though `manager` exists in the default tenant.
+- **No ambiguous scope:** in tenant mode an unscoped `security.policies` statement is rejected, never treated as global, and a cross-tenant `allow` is impossible.
+- **Tenant context fails closed:**
+  - In tenant mode the tenant comes only from the verified token.
+  - It is mandatory and must be configured; there is no default fallback.
+  - Request parameters are ignored.
+  - A principal of an unknown tenant built in-process is denied every document and dataset, and has no rows in scope.
+- **S14 closed in tenant mode:** another tenant's dataset answers 422 "unknown dataset", identical to a missing one. Without `security.tenants`, the G2/model 1 behaviour is unchanged (403 "tenant mismatch"), for compatibility.
+- **Residual risk:**
+  - Tenants without their own `roles` share `security.roles`, by design; `policy validate` warns when several tenants share it.
+  - The admin API is still one static key that sees every tenant. A tenant-scoped admin identity is not implemented.
+
 ## 4. Areas checked with no finding
 
 - **SQL injection** through analytics filters, columns, group-by and order-by: no injection path found (all identifiers allow-listed, values bound).
@@ -297,7 +315,7 @@ gap let content of a source moved to another tenant stay visible in the old tena
 | S1 | Crawler redirect SSRF + header leak | High | P0-1 · **resolved 2026-12-03** |
 | S12 | Policy tightening ignored for unchanged indexed content (added 2026-12-03) | High | P0-3 · **resolved 2026-12-03** |
 | S13 | Source removal did not revoke indexed content (added 2026-12-03) | High | P0-4 · **resolved 2026-12-03** |
-| S14 | Cross-tenant dataset existence revealed by denial wording (added 2026-12-03) | Low | P2 (with G3) |
+| S14 | Cross-tenant dataset existence revealed by denial wording (added 2026-12-03) | Low | **Fixed under tenant governance (G3, 2026-12-04)**; unchanged without `security.tenants` |
 | S5 | Unguarded concurrent syncs (index integrity) | Medium | P0-2 · **resolved 2026-12-03** (P0-2) |
 | S2 | Rate limiter per-process / proxy-naive | Medium | P1 |
 | S3 | No enforced retention / erasure | Medium | P1 |

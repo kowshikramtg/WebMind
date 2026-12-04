@@ -29,11 +29,19 @@ _MAX_ATTRS = 64
 
 class IdentityVerifier:
     def __init__(
-        self, cfg: AuthenticationConfig, policy: PolicyEngine, *, default_tenant: str, base_dir: str = "."
+        self,
+        cfg: AuthenticationConfig,
+        policy: PolicyEngine,
+        *,
+        default_tenant: str,
+        base_dir: str = ".",
+        tenants: frozenset[str] | None = None,
     ) -> None:
         self.cfg = cfg
         self.policy = policy
         self.default_tenant = default_tenant
+        # Tenant governance (security.tenants): the tenants the configuration knows. None = not in tenant mode.
+        self.tenants = tenants
         self._key: Any = None
         if cfg.mode == "host_application":
             jcfg = cfg.jwt
@@ -48,6 +56,24 @@ class IdentityVerifier:
                         p = Path(base_dir) / p
                     pk = p.read_text(encoding="utf-8")
                 self._key = pk
+
+    def resolve_tenant(self, value: Any) -> str:
+        """The tenant of a principal the caller has authenticated (a verified token claim, or a trusted in-process
+        caller). Under tenant governance the tenant is mandatory and must be configured: a missing, malformed or
+        unknown tenant is rejected, never defaulted (fail closed). Otherwise the default tenant applies, as before."""
+        if value is None or value == "":
+            if self.tenants is not None:
+                raise AuthenticationError(
+                    "tenant context required: tenant governance is configured, so every authenticated principal "
+                    "must carry its tenant"
+                )
+            return self.default_tenant
+        tenant = str(value)
+        if not _TENANT_RE.match(tenant):
+            raise AuthenticationError("invalid token: malformed tenant")
+        if self.tenants is not None and tenant not in self.tenants:
+            raise AuthenticationError(f"unknown tenant '{tenant}'")
+        return tenant
 
     def anonymous(self) -> Principal:
         return self.policy.build_principal(
@@ -110,9 +136,7 @@ class IdentityVerifier:
             else:
                 raise AuthenticationError(f"invalid token: attribute '{k}' has an unsupported type")
 
-        tenant = str(claims.get(jcfg.tenant_claim) or self.default_tenant)
-        if not _TENANT_RE.match(tenant):
-            raise AuthenticationError("invalid token: malformed tenant")
+        tenant = self.resolve_tenant(claims.get(jcfg.tenant_claim))
 
         return self.policy.build_principal(
             tenant_id=tenant, user_id=user_id, roles=roles, attributes=clean, authenticated=True

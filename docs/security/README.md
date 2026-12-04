@@ -83,6 +83,11 @@ webmind policy validate                 # schema + semantic checks before activa
 webmind policy simulate --user tom --role intern --attr department=engineering   # every decision for one identity
 webmind policy diff --policy-model 2 --personas personas.yaml   # what switching this file to model 2 changes
 webmind policy diff --against candidate.yaml                    # what another file changes
+webmind policy show --tenant acme                               # tenant governance: one tenant's effective policy
+webmind policy validate --tenant acme                           # its statement counts and findings
+webmind policy simulate --tenant acme --user ann --role editor  # tenant mode: --tenant is required
+webmind policy explain --tenant acme --user ann --role editor --dataset acme_projects
+webmind policy diff --against candidate.yaml --tenant acme      # only this tenant's personas
 ```
 
 - **`explain`:** shows every rule, statement, native ACL and host callback step that produced the decision, with the precise denial reason.

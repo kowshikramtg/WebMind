@@ -357,6 +357,11 @@ class PolicyStatement(_Model):
     except_: PolicyExcept | None = Field(default=None, alias="except")
     expires: date | None = None
     reason: str | None = Field(default=None, max_length=500)
+    scope: Literal["all_tenants"] | None = Field(
+        default=None,
+        description="Only for security.policies when tenant governance is configured: an explicit cross-tenant "
+        "baseline, which may only deny (narrow), never grant.",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> PolicyStatement:
@@ -366,6 +371,11 @@ class PolicyStatement(_Model):
             raise ValueError(f"statement '{self.id}': except is only valid on deny statements")
         if (self.subjects.users or self.expires) and not self.reason:
             raise ValueError(f"statement '{self.id}': individual grants and expiring statements need a reason")
+        if self.scope == "all_tenants" and self.effect != "deny":
+            raise ValueError(
+                f"statement '{self.id}': scope all_tenants is a cross-tenant baseline and may only deny; "
+                "put allow statements in security.tenants.<id>.policies"
+            )
         if self.resources.kind == "dataset" and any(c.label for c in self.conditions):
             raise ValueError(f"statement '{self.id}': label conditions only apply to documents")
         return self
@@ -397,6 +407,22 @@ class HostAuthorizationConfig(_Model):
         return self
 
 
+class TenantGovernance(_Model):
+    """A tenant's own governance (policy model 2). ``roles`` is the tenant's role namespace: it replaces (never
+    merges with) ``security.roles`` for that tenant; omit it to share ``security.roles``. ``policies`` apply only to
+    this tenant's principals and resources."""
+
+    roles: dict[str, RoleConfig] | None = None
+    policies: list[PolicyStatement] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check(self) -> TenantGovernance:
+        for st in self.policies:
+            if st.scope is not None:
+                raise ValueError(f"statement '{st.id}': scope is only valid in security.policies")
+        return self
+
+
 class SecurityConfig(_Model):
     authentication: AuthenticationConfig = Field(default_factory=AuthenticationConfig)
     authorization: Literal["enabled"] = "enabled"
@@ -408,6 +434,22 @@ class SecurityConfig(_Model):
     host_authorization: HostAuthorizationConfig | None = Field(
         default=None, description="Host-application authorization callback (policy_model: 2 only)"
     )
+    tenants: dict[str, TenantGovernance] = Field(
+        default_factory=dict, description="Tenant-scoped governance (policy_model: 2 only); enables tenant mode"
+    )
+
+    @field_validator("tenants")
+    @classmethod
+    def _tenant_ids(cls, v: dict[str, TenantGovernance]) -> dict[str, TenantGovernance]:
+        for tid in v:
+            if not re.match(_ID_PATTERN, tid):
+                raise ValueError(f"security.tenants: invalid tenant id '{tid}'")
+        return v
+
+    def roles_for(self, tenant_id: str | None) -> dict[str, RoleConfig]:
+        """The role namespace of ``tenant_id``: its own roles when it defines them, else ``security.roles``."""
+        block = self.tenants.get(tenant_id) if tenant_id is not None else None
+        return block.roles if block is not None and block.roles is not None else self.roles
 
     @field_validator("read_only_default")
     @classmethod
@@ -421,13 +463,25 @@ class SecurityConfig(_Model):
 
     @model_validator(mode="after")
     def _check_roles(self) -> SecurityConfig:
-        for name, role in self.roles.items():
-            for parent in role.inherits:
-                if parent not in self.roles:
+        namespaces = [("security.roles", self.roles)] + [
+            (f"security.tenants.{t}.roles", b.roles) for t, b in self.tenants.items() if b.roles is not None
+        ]
+        for where, roles in namespaces:
+            for name, role in roles.items():
+                for parent in role.inherits:
+                    if parent in roles:
+                        continue
+                    elsewhere = [w for w, r in namespaces if w != where and parent in r]
+                    if elsewhere:
+                        raise ValueError(
+                            f"{where}: role '{name}' inherits '{parent}', which is only defined in {elsewhere[0]}; "
+                            "roles cannot inherit across tenants"
+                        )
                     raise ValueError(f"role '{name}' inherits unknown role '{parent}'")
-        for r in self.authentication.anonymous_roles:
-            if r not in self.roles:
-                raise ValueError(f"anonymous role '{r}' is not defined in security.roles")
+        if not self.tenants:  # with tenant governance, anonymous roles are checked against the default tenant
+            for r in self.authentication.anonymous_roles:
+                if r not in self.roles:
+                    raise ValueError(f"anonymous role '{r}' is not defined in security.roles")
         return self
 
 
@@ -719,26 +773,46 @@ class WebMindConfig(_Model):
         self._check_governance()
         return self
 
+    @property
+    def tenant_mode(self) -> bool:
+        """Tenant-scoped governance is configured (``security.tenants``)."""
+        return bool(self.security.tenants)
+
+    def known_tenants(self) -> set[str]:
+        return (
+            {self.app.default_tenant}
+            | {self.tenant_of(s) for s in self.sources}
+            | {self.tenant_of(d) for d in self.datasets}
+            | set(self.security.tenants)
+        )
+
     def _check_governance(self) -> None:
         sec = self.security
         if self.policy_model == 1:
             # Never ignore v2 rules silently: ignoring a deny statement would widen access.
-            if sec.policies or sec.host_authorization is not None:
+            if sec.policies or sec.host_authorization is not None or sec.tenants:
                 raise ValueError(
-                    "security.policies and security.host_authorization need `policy_model: 2`; with policy model 1 "
-                    "they would be ignored, so the configuration is rejected instead"
+                    "security.policies, security.host_authorization and security.tenants need `policy_model: 2`; "
+                    "with policy model 1 they would be ignored, so the configuration is rejected instead"
                 )
             return
-        cycle = _role_cycle(sec.roles)
-        if cycle:
-            raise ValueError(f"policy model 2 rejects circular role inheritance: {' -> '.join(cycle)}")
-        ids = [st.id for st in sec.policies]
+        namespaces = [("security.roles", sec.roles)] + [
+            (f"security.tenants.{t}.roles", b.roles) for t, b in sec.tenants.items() if b.roles is not None
+        ]
+        for where, roles in namespaces:
+            cycle = _role_cycle(roles)
+            if cycle:
+                raise ValueError(f"policy model 2 rejects circular role inheritance in {where}: {' -> '.join(cycle)}")
+        scoped = [(None, st) for st in sec.policies] + [(t, st) for t, b in sec.tenants.items() for st in b.policies]
+        ids = [st.id for _, st in scoped]
         dupes = sorted({i for i in ids if ids.count(i) > 1})
         if dupes:
-            raise ValueError(f"security.policies ids must be unique: {', '.join(dupes)}")
+            raise ValueError(f"policy statement ids must be unique across all scopes: {', '.join(dupes)}")
+        if self.tenant_mode:
+            self._check_tenant_scopes(scoped)
         source_ids = {s.id for s in self.sources}
         datasets = {d.id: d for d in self.datasets}
-        for st in sec.policies:
+        for _, st in scoped:
             for sid in st.resources.sources:
                 if sid not in source_ids:
                     raise ValueError(f"statement '{st.id}' names unknown source '{sid}'")
@@ -762,6 +836,76 @@ class WebMindConfig(_Model):
             for did in ha.datasets:
                 if did not in datasets:
                     raise ValueError(f"host_authorization names unknown dataset '{did}'")
+
+    def _check_tenant_scopes(self, scoped: list[tuple[str | None, PolicyStatement]]) -> None:
+        """Tenant mode: no ambiguous global statements, no cross-tenant references."""
+        sec = self.security
+        for r in sec.authentication.anonymous_roles:  # anonymous visitors belong to the default tenant
+            if r not in sec.roles_for(self.app.default_tenant):
+                raise ValueError(
+                    f"anonymous role '{r}' is not defined in the default tenant's roles ('{self.app.default_tenant}')"
+                )
+        sources = {s.id: self.tenant_of(s) for s in self.sources}
+        datasets = {d.id: self.tenant_of(d) for d in self.datasets}
+
+        def owner_of_role(name: str, tenant: str) -> str | None:
+            """Where a role name is defined, if not in ``tenant``'s namespace (for cross-tenant errors)."""
+            if name in sec.roles_for(tenant):
+                return None
+            for t in sorted(sec.tenants):
+                if t != tenant and name in sec.roles_for(t):
+                    return f"tenant '{t}'"
+            return None
+
+        for tenant, st in scoped:
+            if tenant is None:
+                if st.scope != "all_tenants":
+                    raise ValueError(
+                        f"statement '{st.id}' in security.policies has no scope while security.tenants is configured; "
+                        "move it to security.tenants.<id>.policies, or mark it `scope: all_tenants` (deny only)"
+                    )
+                continue
+            for sid in st.resources.sources:
+                if sid in sources and sources[sid] != tenant:
+                    raise ValueError(
+                        f"statement '{st.id}' of tenant '{tenant}' names source '{sid}' of tenant '{sources[sid]}'"
+                    )
+            for did in st.resources.datasets:
+                if did in datasets and datasets[did] != tenant:
+                    raise ValueError(
+                        f"statement '{st.id}' of tenant '{tenant}' names dataset '{did}' of tenant '{datasets[did]}'"
+                    )
+            for name in [*st.subjects.roles, *(st.except_.roles if st.except_ else [])]:
+                other = owner_of_role(name, tenant)
+                if other:
+                    raise ValueError(
+                        f"statement '{st.id}' of tenant '{tenant}' names role '{name}', which is only defined in {other}"
+                    )
+        # Rules on a tenant's sources and datasets may only name that tenant's roles.
+        checks: list[tuple[str, str, list[str]]] = []
+        for src in self.sources:
+            t = self.tenant_of(src)
+            checks.append((t, f"sources[{src.id}].access", src.access.roles))
+            for i, pr in enumerate(src.path_rules):
+                checks.append((t, f"sources[{src.id}].path_rules[{i}]", pr.access.roles))
+        for ds in self.datasets:
+            t = self.tenant_of(ds)
+            checks.append((t, f"datasets[{ds.id}].access", ds.access.roles))
+            for c in ds.columns:
+                if c.access is not None:
+                    checks.append((t, f"datasets[{ds.id}].columns[{c.name}]", c.access.roles))
+            for i, rf in enumerate(ds.row_filters):
+                checks.append((t, f"datasets[{ds.id}].row_filters[{i}].unless_roles", rf.unless_roles))
+            if ds.date_window is not None:
+                checks.append((t, f"datasets[{ds.id}].date_window.unless_roles", ds.date_window.unless_roles))
+        for tenant, where, names in checks:
+            for name in names:
+                other = owner_of_role(name, tenant)
+                if other:
+                    raise ValueError(
+                        f"{where} (tenant '{tenant}') names role '{name}', which is only defined in {other}; "
+                        "rules cannot reference another tenant's roles"
+                    )
 
     # -- helpers -------------------------------------------------------------
     def resolve_path(self, p: str) -> Path:

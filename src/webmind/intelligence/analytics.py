@@ -218,11 +218,16 @@ class DatasetRegistry:
         self._lock = threading.Lock()
 
     # -- metadata -----------------------------------------------------------------
-    def get(self, dataset_id: str) -> DatasetConfig:
+    def get(self, dataset_id: str, principal: Principal | None = None) -> DatasetConfig:
+        """Under tenant governance, datasets resolve within the principal's tenant only: another tenant's dataset is
+        "unknown", exactly like one that does not exist (audit S14), so its existence is never confirmed."""
         try:
-            return self.cfg.dataset(dataset_id)
+            ds = self.cfg.dataset(dataset_id)
         except KeyError as exc:
             raise QueryValidationError(f"unknown dataset '{dataset_id}'") from exc
+        if principal is not None and self.cfg.tenant_mode and self.cfg.tenant_of(ds) != principal.tenant_id:
+            raise QueryValidationError(f"unknown dataset '{dataset_id}'")
+        return ds
 
     def accessible(self, principal: Principal) -> list[DatasetConfig]:
         if self.governance is not None:
@@ -446,7 +451,7 @@ class DatasetRegistry:
 
     # -- compilation --------------------------------------------------------------
     def compile_records(self, principal: Principal, q: RecordQuery) -> tuple[Select, DatasetConfig, int, list[str]]:
-        ds = self.get(q.dataset)
+        ds = self.get(q.dataset, principal)
         table = self._table(ds)
         cols = q.columns or [c.name for c in ds.columns]
         for c in cols:
@@ -481,7 +486,7 @@ class DatasetRegistry:
     def compile_aggregate(
         self, principal: Principal, q: AggregateQuery
     ) -> tuple[Select, DatasetConfig, int, list[str], list[str]]:
-        ds = self.get(q.dataset)
+        ds = self.get(q.dataset, principal)
         table = self._table(ds)
         dialect = self._engine(ds).dialect.name
         dims: list[ColumnElement] = []
@@ -555,7 +560,7 @@ class DatasetRegistry:
     async def query_records(
         self, principal: Principal, q: RecordQuery, *, capability: str = "records:read"
     ) -> TableResult:
-        ds = self.get(q.dataset)
+        ds = self.get(q.dataset, principal)
         self.authorize(principal, ds, capability)
         stmt, ds, limit, notes = self.compile_records(principal, q)
         rows = await asyncio.to_thread(self._execute, ds, stmt)
@@ -572,7 +577,7 @@ class DatasetRegistry:
         )
 
     async def aggregate(self, principal: Principal, q: AggregateQuery) -> tuple[TableResult, list[str]]:
-        ds = self.get(q.dataset)
+        ds = self.get(q.dataset, principal)
         self.authorize(principal, ds, "analytics")
         stmt, ds, limit, notes, dims = self.compile_aggregate(principal, q)
         rows = await asyncio.to_thread(self._execute, ds, stmt)

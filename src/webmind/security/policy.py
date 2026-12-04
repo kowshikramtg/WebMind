@@ -49,28 +49,36 @@ def _as_set(value: Any) -> set[str]:
 class PolicyEngine:
     def __init__(self, cfg: SecurityConfig) -> None:
         self.cfg = cfg
-        self._cap_cache: dict[frozenset[str], frozenset[str]] = {}
+        self._cap_cache: dict[tuple[int, frozenset[str]], frozenset[str]] = {}
 
     # -- RBAC ------------------------------------------------------------------
-    def role_closure(self, roles: Iterable[str]) -> frozenset[str]:
-        """The given roles plus every role they inherit, transitively. Unknown roles are ignored."""
+    def roles_for(self, tenant_id: str | None = None) -> dict[str, Any]:
+        """The role namespace of ``tenant_id`` (its own roles under tenant governance, else ``security.roles``).
+        ``None`` means the global namespace (single-tenant callers and model 1)."""
+        return self.cfg.roles_for(tenant_id)
+
+    def role_closure(self, roles: Iterable[str], tenant_id: str | None = None) -> frozenset[str]:
+        """The given roles plus every role they inherit, transitively, within one tenant's namespace (roles never
+        resolve across tenants). Unknown roles are ignored."""
+        namespace = self.roles_for(tenant_id)
         seen: set[str] = set()
-        stack = [r for r in frozenset(roles) if r in self.cfg.roles]
+        stack = [r for r in frozenset(roles) if r in namespace]
         while stack:
             role = stack.pop()
             if role in seen:
                 continue
             seen.add(role)
-            stack.extend(p for p in self.cfg.roles[role].inherits if p not in seen)
+            stack.extend(p for p in namespace[role].inherits if p not in seen)
         return frozenset(seen)
 
-    def capabilities_for(self, roles: Iterable[str]) -> frozenset[str]:
-        key = frozenset(roles)
+    def capabilities_for(self, roles: Iterable[str], tenant_id: str | None = None) -> frozenset[str]:
+        namespace = self.roles_for(tenant_id)
+        key = (id(namespace), frozenset(roles))
         if key in self._cap_cache:
             return self._cap_cache[key]
         caps: set[str] = set()
-        for role in self.role_closure(key):
-            caps.update(self.cfg.roles[role].capabilities)
+        for role in self.role_closure(key[1], tenant_id):
+            caps.update(namespace[role].capabilities)
         result = frozenset(caps)
         self._cap_cache[key] = result
         return result
@@ -91,7 +99,7 @@ class PolicyEngine:
             roles=role_set,
             attributes=dict(attributes or {}),
             authenticated=authenticated,
-            capabilities=self.capabilities_for(role_set),
+            capabilities=self.capabilities_for(role_set, tenant_id),  # the principal's own tenant's roles
         )
 
     def require_capability(self, principal: Principal, capability: str) -> None:

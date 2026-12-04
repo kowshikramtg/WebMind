@@ -8,7 +8,7 @@ state where the implementation differs from the original design in §2–§9.
 | Topic | As implemented |
 | --- | --- |
 | Enabling | Top-level `policy_model: 2`. Model 1 rejects v2-only keys (`security.policies`, `security.host_authorization`) instead of ignoring them |
-| Where statements live | `security.policies` (a list), split across `webmind.d/` fragments or `!include` files if wanted. Per-tenant `tenants.<id>.*` blocks are G3 |
+| Where statements live | Without tenant governance: `security.policies` (a list), split across `webmind.d/` fragments or `!include` files if wanted. With `security.tenants` (G3): `security.tenants.<id>.policies` per tenant, plus explicit `scope: all_tenants` deny-only baselines in `security.policies` |
 | Evaluator | `security/governance.py`. One evaluator per model: model 1 keeps `PolicyEngine.can_access`; model 2 reuses it with the principal's role closure for rules, then adds statements, native ACL and the host callback |
 | Precedence | Tenant → resource state/configured source → capability (callers) → rule (current config, inherited roles) and statements: a matching **deny** denies; otherwise a rule **or** allow is required; default deny → native ACL → host callback. Order-independent |
 | Inheritance | Applies to rules and statement subjects (`exact: true` opts out). **Exemptions stay exact** (`unless_roles` and a deny's `except.roles`): inheriting an exempt role (reviewer → employee) must not lift a row restriction. This deliberately differs from §2, and is covered by a regression test |
@@ -19,7 +19,8 @@ state where the implementation differs from the original design in §2–§9.
 | Native ACL | `<meta name="webmind:acl:users|groups">` and `webmind:label:*` in HTML, stored in `resources.native_metadata` (migration `0003`). Narrowing only. Groups come from the principal's `groups` attribute |
 | Host callback | `security.host_authorization`, per source/dataset (instead of `when.external` per statement). It is only asked about resources policy already allowed; batched, HMAC-signed, bounded timeout, positional answers; any failure denies; not cached; audited as `host_authz` |
 | Management | `webmind policy explain | show | validate | simulate | diff` (CLI). The `/v1/admin/policy/*` API and `personas.yaml` conventions remain G4 |
-| Not implemented | Per-tenant roles/policies (G3), claim mapping/JWKS (G1), `who`/lint as an API (G4), `between` row predicates, statement-level `when.external` |
+| Tenants (G3, 2026-12-04) | `security.tenants.<id>.{roles, policies}`. Roles resolve in the principal's tenant namespace only (own `roles`, else the shared `security.roles`); same names in two tenants are independent roles. Cross-tenant inheritance, statement, rule and exemption references are rejected; unscoped global statements are rejected; `all_tenants` statements may only deny. The tenant comes from the verified token only: in tenant mode it is mandatory and must be configured (401 otherwise). Unknown tenants are denied everything. Another tenant's dataset is "unknown" (S14). Policy tools take `--tenant` |
+| Not implemented | Per-tenant issuers and claim mapping/JWKS (G1), a tenant-scoped admin identity (the admin API still uses one static key), `who`/lint as an API (G4), `between` row predicates, statement-level `when.external` |
 
 ## 1. Today's model (facts) and the gaps that matter
 

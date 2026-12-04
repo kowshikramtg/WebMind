@@ -391,23 +391,27 @@ class ConfigService:
         """Cross-references the schema cannot see (it already rejects unknown roles in ``inherits`` and
         ``anonymous_roles``). An unknown role in an access rule or exemption never matches anything, so it is
         almost always a typo that silently denies, or never exempts, someone."""
-        roles = set(cfg.security.roles)
         out: list[Finding] = []
 
-        def rule(path: str, r: AccessRule | None) -> None:
+        def ns(item: Any) -> set[str]:  # the role namespace of the item's tenant (security.roles without tenants)
+            return set(cfg.security.roles_for(cfg.tenant_of(item)))
+
+        def rule(path: str, r: AccessRule | None, roles: set[str]) -> None:
             for name in r.roles if r else []:
                 if name not in roles:
                     out.append(Finding("warning", f"{path}.roles", f"unknown role '{name}' (it can never match)"))
 
-        out.extend(ConfigService._check_governance(cfg, roles))
+        out.extend(ConfigService._check_governance(cfg, set(cfg.security.roles)))
         for s in cfg.sources:
-            rule(f"sources[{s.id}].access", s.access)
+            roles = ns(s)
+            rule(f"sources[{s.id}].access", s.access, roles)
             for i, pr in enumerate(s.path_rules):
-                rule(f"sources[{s.id}].path_rules[{i}].access", pr.access)
+                rule(f"sources[{s.id}].path_rules[{i}].access", pr.access, roles)
         for d in cfg.datasets:
-            rule(f"datasets[{d.id}].access", d.access)
+            roles = ns(d)
+            rule(f"datasets[{d.id}].access", d.access, roles)
             for c in d.columns:
-                rule(f"datasets[{d.id}].columns[{c.name}].access", c.access)
+                rule(f"datasets[{d.id}].columns[{c.name}].access", c.access, roles)
             for i, rf in enumerate(d.row_filters):
                 for name in rf.unless_roles:
                     if name not in roles:
@@ -444,10 +448,20 @@ class ConfigService:
             return out
         today = datetime.now(timezone.utc).date()
         doc_sources = {s.id: s for s in cfg.sources}
-        for st in cfg.security.policies:
-            path = f"security.policies[{st.id}]"
+        scoped: list[tuple[str, str | None, Any]] = [
+            (f"security.policies[{st.id}]", None, st) for st in cfg.security.policies
+        ] + [
+            (f"security.tenants.{t}.policies[{st.id}]", t, st)
+            for t, b in cfg.security.tenants.items()
+            for st in b.policies
+        ]
+        out.extend(ConfigService._check_tenants(cfg))
+        for path, tenant, st in scoped:
+            names = set(cfg.security.roles_for(tenant)) if tenant is not None else roles
+            if tenant is None and cfg.tenant_mode:  # the baseline applies in every tenant: known in at least one
+                names = set().union(*(cfg.security.roles_for(t) for t in cfg.known_tenants()))
             for name in [*st.subjects.roles, *(st.except_.roles if st.except_ else [])]:
-                if name not in roles:
+                if name not in names:
                     out.append(Finding("warning", path, f"unknown role '{name}' (it can never match)"))
             for action in st.actions:
                 if action not in CAPABILITIES:
@@ -469,6 +483,61 @@ class ConfigService:
         ha = cfg.security.host_authorization
         if ha is not None and ha.url.startswith("http://") and cfg.app.environment == "production":
             out.append(Finding("warning", "security.host_authorization.url", "plain http in production"))
+        return out
+
+    @staticmethod
+    def _check_tenants(cfg: WebMindConfig) -> list[Finding]:
+        """Tenant governance findings the schema does not reject (it rejects cross-tenant references, ambiguous
+        global statements and cycles): blocks that can never apply, shared role namespaces, name collisions."""
+        out: list[Finding] = []
+        sec = cfg.security
+        if not sec.tenants:
+            return out
+        owners = {cfg.tenant_of(x) for x in [*cfg.sources, *cfg.datasets]} | {cfg.app.default_tenant}
+        for t, block in sorted(sec.tenants.items()):
+            path = f"security.tenants.{t}"
+            if t not in owners and block.policies:
+                out.append(
+                    Finding(
+                        "warning",
+                        path,
+                        f"tenant '{t}' owns no source or dataset, so its {len(block.policies)} statement(s) cannot apply",
+                    )
+                )
+            for st in block.policies:
+                r = st.resources
+                if r.kind == "document" and not r.sources and not any(cfg.tenant_of(s) == t for s in cfg.sources):
+                    out.append(
+                        Finding(
+                            "warning",
+                            f"{path}.policies[{st.id}]",
+                            f"covers documents, but tenant '{t}' has no source; it cannot apply",
+                        )
+                    )
+        shared = sorted(t for t in cfg.known_tenants() if sec.tenants.get(t) is None or sec.tenants[t].roles is None)
+        if shared and len(shared) > 1:
+            out.append(
+                Finding(
+                    "warning",
+                    "security.roles",
+                    f"tenants {', '.join(shared)} share the security.roles namespace (no own `roles`); "
+                    "role definitions there apply to each of them",
+                )
+            )
+        own = {t: b.roles for t, b in sec.tenants.items() if b.roles is not None}
+        names = sorted({n for r in own.values() for n in r})
+        for name in names:
+            holders = sorted(t for t, r in own.items() if name in r)
+            caps = {frozenset(own[t][name].capabilities) for t in holders}
+            if len(holders) > 1 and len(caps) > 1:
+                out.append(
+                    Finding(
+                        "warning",
+                        "security.tenants",
+                        f"role '{name}' is defined by tenants {', '.join(holders)} with different capabilities; "
+                        "they are independent roles (a token's roles resolve only in its own tenant)",
+                    )
+                )
         return out
 
     # -- inspection ----------------------------------------------------------------------

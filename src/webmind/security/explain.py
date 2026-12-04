@@ -115,23 +115,24 @@ def principal_from_args(
         return p
     if not user:
         raise AuthenticationError("an authenticated principal needs a user id (--user), or use --anonymous/--token")
-    tenant_id = tenant or rt.cfg.app.default_tenant
-    if not _TENANT_RE.match(tenant_id):
+    if tenant and not _TENANT_RE.match(tenant):
         raise AuthenticationError("invalid tenant id")
+    tenant_id = rt.identity.resolve_tenant(tenant)  # the same tenant rules as a verified token
     return rt.policy.build_principal(
         tenant_id=tenant_id, user_id=user, roles=roles or [], attributes=attributes or {}, authenticated=True
     )
 
 
 def _describe_principal(rt: WebMindRuntime, p: Principal) -> dict[str, Any]:
-    closure = rt.policy.role_closure(p.roles)
+    closure = rt.policy.role_closure(p.roles, p.tenant_id)
+    namespace = rt.policy.roles_for(p.tenant_id)
     return {
         "tenant_id": p.tenant_id,
         "user_id": p.user_id,
         "authenticated": p.authenticated,
         "roles": sorted(p.roles),
         "inherited_roles": sorted(closure - set(p.roles)),
-        "unknown_roles": sorted(r for r in p.roles if r not in rt.cfg.security.roles),
+        "unknown_roles": sorted(r for r in p.roles if r not in namespace),
         "capabilities": sorted(p.capabilities),
         "attributes": dict(p.attributes),
     }
@@ -139,8 +140,9 @@ def _describe_principal(rt: WebMindRuntime, p: Principal) -> dict[str, Any]:
 
 def _capability_step(rt: WebMindRuntime, p: Principal, action: str) -> Step:
     if p.has_capability(action):
+        namespace = rt.policy.roles_for(p.tenant_id)
         granted_by = sorted(
-            r for r in rt.policy.role_closure(p.roles) if action in rt.cfg.security.roles[r].capabilities
+            r for r in rt.policy.role_closure(p.roles, p.tenant_id) if action in namespace[r].capabilities
         )
         return Step(f"capability '{action}'", True, f"granted by role(s) {', '.join(granted_by)}")
     return Step(f"capability '{action}'", False, f"none of the roles {sorted(p.roles) or '(none)'} grants '{action}'")

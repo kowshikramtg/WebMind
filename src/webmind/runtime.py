@@ -54,7 +54,11 @@ class WebMindRuntime:
         self.cas = ContentStore(self.store)
         self.policy = PolicyEngine(cfg.security)
         self.identity = IdentityVerifier(
-            cfg.security.authentication, self.policy, default_tenant=cfg.app.default_tenant, base_dir=cfg.base_dir
+            cfg.security.authentication,
+            self.policy,
+            default_tenant=cfg.app.default_tenant,
+            base_dir=cfg.base_dir,
+            tenants=frozenset(cfg.known_tenants()) if cfg.policy_model == 2 and cfg.tenant_mode else None,
         )
         self.audit = AuditLogger(self.db)
         self.embedder: EmbeddingProvider = embedder or create_embedder(cfg.embeddings)

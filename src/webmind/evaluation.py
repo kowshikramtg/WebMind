@@ -60,7 +60,7 @@ async def run_retrieval_eval(rt: WebMindRuntime, dataset: Path, *, k: int = 5) -
         user = case.get("user")
         if user:
             p = rt.policy.build_principal(
-                tenant_id=user.get("tenant", rt.cfg.app.default_tenant),
+                tenant_id=rt.identity.resolve_tenant(user.get("tenant")),
                 user_id=user.get("id", "eval"),
                 roles=user.get("roles", []),
                 attributes=user.get("attributes", {}),

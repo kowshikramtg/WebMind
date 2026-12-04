@@ -1,0 +1,65 @@
+# Tenant-scoped governance (G3) for the Lumen Valley demo: an ALTERNATIVE to governance-v2.yaml (install one of
+# the two, not both). It holds the same statements, scoped to the demo's only tenant (`default`), plus one
+# explicit cross-tenant baseline. It shows how an existing G2 deployment adopts tenant scopes.
+#
+#   webmind config plan  -c examples/basic-website/webmind.yaml --with examples/basic-website/governance-tenants.yaml \
+#                        --target webmind.d/30-governance.yaml
+#   webmind config apply -c examples/basic-website/webmind.yaml --with examples/basic-website/governance-tenants.yaml \
+#                        --target webmind.d/30-governance.yaml --yes
+#   webmind policy show     -c examples/basic-website/webmind.yaml --tenant default
+#   webmind policy validate -c examples/basic-website/webmind.yaml --tenant default
+#   webmind policy simulate -c examples/basic-website/webmind.yaml --tenant default --user sam --role student
+#
+# Tenant mode changes identity: every token must carry the `tenant` claim of a configured tenant (a missing or
+# unknown tenant is rejected with 401). Anonymous visitors stay in `app.default_tenant`.
+# No migration and no re-index are needed. Roll back: delete webmind.d/30-governance.yaml (policy model 1), or
+# install governance-v2.yaml instead (policy model 2 without tenant scopes).
+# See docs/configuration.md#tenant-scoped-governance-g3 for the semantics.
+
+policy_model: 2
+
+security:
+  policies:   # with security.tenants, a statement here must be an explicit cross-tenant baseline: deny only
+    - id: suspended-accounts-read-nothing
+      effect: deny
+      scope: all_tenants
+      description: Suspended accounts read no document in any tenant
+      subjects: {attributes: {account: [suspended]}}
+      resources: {sources: [website, documents]}
+
+  tenants:
+    default:           # no `roles` here: the default tenant keeps using security.roles
+      policies:
+        - id: students-never-read-internal
+          effect: deny
+          description: Students never read internal pages, even if a rule is widened later
+          subjects: {roles: [student], exact: true}
+          resources: {sources: [website], paths: ["^internal/"]}
+
+        - id: reviewers-see-finished-work-only
+          effect: deny
+          description: Reviewers do not see planned or active projects
+          subjects: {roles: [reviewer], exact: true}
+          resources: {datasets: [projects]}
+          rows:
+            all:
+              - {column: status, op: in, value: [planned, active]}
+
+        - id: revenue-for-finance-staff
+          effect: allow
+          description: Finance staff read revenue (in addition to the field's own rule)
+          subjects: {roles: [employee], attributes: {department: finance}}
+          resources: {datasets: [monthly_metrics], columns: [revenue]}
+
+    # A second tenant brings its own role namespace (it replaces security.roles for that tenant) and statements.
+    # Its sources and datasets declare `tenant: partner` in sources/datasets.
+    # partner:
+    #   roles:
+    #     employee: {capabilities: [search, documents:read]}   # same name as default's employee, independent
+    #     editor:   {inherits: [employee], capabilities: [records:read, analytics]}
+    #   policies:
+    #     - id: partner-editors-only-finished
+    #       effect: deny
+    #       subjects: {roles: [editor], exact: true}
+    #       resources: {datasets: [partner_projects]}
+    #       rows: {all: [{column: status, op: eq, value: planned}]}

@@ -23,6 +23,13 @@ apply on top. Missing principal attributes never match: an allow scope with a mi
 no row, and a deny scope with a missing attribute removes every row (fail closed).
 
 The capability gate (roles → capabilities, inherited) is unchanged and is checked by callers first.
+
+Tenant governance (``security.tenants``, G3): every evaluation is scoped to the principal's tenant. Roles resolve
+in that tenant's namespace only (``PolicyEngine.role_closure(roles, tenant)``); the statements considered are the
+tenant's own ``security.tenants.<id>.policies`` plus the explicit cross-tenant baseline
+(``security.policies`` with ``scope: all_tenants``, deny only). Another tenant's roles or statements are never
+consulted, and a principal of a tenant the configuration does not know is denied everything (fail closed).
+Without ``security.tenants`` every statement in ``security.policies`` applies, exactly as in G2.
 """
 
 from __future__ import annotations
@@ -87,12 +94,38 @@ class GovernanceEngine:
 
         self.cfg = cfg
         self.policy = policy
-        self.statements: list[PolicyStatement] = list(cfg.security.policies)
-        self._paths = {st.id: [re.compile(x) for x in st.resources.paths] for st in self.statements}
+        sec = cfg.security
+        self.tenant_mode = cfg.tenant_mode
+        if self.tenant_mode:
+            self.baseline: list[PolicyStatement] = [st for st in sec.policies if st.scope == "all_tenants"]
+            self._tenant_statements = {t: list(b.policies) for t, b in sec.tenants.items()}
+            self.known_tenants = frozenset(cfg.known_tenants())
+        else:
+            self.baseline = list(sec.policies)
+            self._tenant_statements = {}
+            self.known_tenants = frozenset()
+        every = [*self.baseline, *(st for sts in self._tenant_statements.values() for st in sts)]
+        self.statements: list[PolicyStatement] = every  # all scopes (for inspection only; never evaluated as one)
+        self._paths = {st.id: [re.compile(x) for x in st.resources.paths] for st in every}
+
+    # -- tenant scope --------------------------------------------------------------------
+    def statements_for(self, tenant_id: str) -> list[PolicyStatement]:
+        """The statements that can apply in ``tenant_id``: its own plus the cross-tenant (deny-only) baseline."""
+        return [*self.baseline, *self._tenant_statements.get(tenant_id, [])]
+
+    def tenant_unknown(self, tenant_id: str) -> bool:
+        """Tenant mode only: a tenant the configuration does not know has no governance, so nothing is allowed."""
+        return self.tenant_mode and tenant_id not in self.known_tenants
+
+    @staticmethod
+    def _unknown_tenant(tenant_id: str) -> GovDecision:
+        reason = f"tenant '{tenant_id}' is not configured (tenant governance fails closed)"
+        return GovDecision(False, reason, [Step("tenant", False, reason)])
 
     # -- subjects -----------------------------------------------------------------------
     def closure(self, p: Principal) -> frozenset[str]:
-        return self.policy.role_closure(p.roles)
+        """The principal's roles plus inherited ones, in the principal's own tenant namespace only."""
+        return self.policy.role_closure(p.roles, p.tenant_id)
 
     def _with_inherited_roles(self, p: Principal) -> Principal:
         return p.model_copy(update={"roles": self.closure(p)})
@@ -187,7 +220,7 @@ class GovernanceEngine:
         allows: list[PolicyStatement] = []
         denies: list[PolicyStatement] = []
         for st in sorted(covering, key=lambda s: s.id):
-            label = f"{st.effect} '{st.id}'"
+            label = f"{st.effect} '{st.id}'" + (" [all tenants]" if st.scope == "all_tenants" else "")
             if not self._acts(st, action):
                 continue
             if self._expired(st):
@@ -230,6 +263,8 @@ class GovernanceEngine:
         steps: list[Step] = []
         if tenant_id != p.tenant_id:
             return GovDecision(False, "tenant mismatch", [Step("tenant", False, "resource belongs to another tenant")])
+        if self.tenant_unknown(tenant_id):
+            return self._unknown_tenant(tenant_id)
         if status != "active":
             return GovDecision(False, f"resource is {status}", [Step("resource", False, f"resource is {status}")])
         if source is None or self.cfg.tenant_of(source) != tenant_id:
@@ -240,7 +275,9 @@ class GovernanceEngine:
         steps.append(Step(f"rule {origin}", rule_ok, rule_why))
         native = native or {}
         labels = native.get("labels") or {}
-        covering = [st for st in self.statements if self._covers_document(st, source.id, uri, public_url, labels)]
+        covering = [
+            st for st in self.statements_for(tenant_id) if self._covers_document(st, source.id, uri, public_url, labels)
+        ]
         allows, denies = self._evaluate(p, action, covering, labels, steps)
         decision = GovDecision(False, "", steps, rule, [s.id for s in allows], [s.id for s in denies])
         if denies:
@@ -270,7 +307,7 @@ class GovernanceEngine:
     # -- datasets ------------------------------------------------------------------------
     def _dataset_statements(self, ds: DatasetConfig, column: str | None) -> list[PolicyStatement]:
         out = []
-        for st in self.statements:
+        for st in self.statements_for(self.cfg.tenant_of(ds)):  # the dataset's tenant (== the principal's, checked)
             r = st.resources
             if r.kind != "dataset" or ds.id not in r.datasets:
                 continue
@@ -282,6 +319,8 @@ class GovernanceEngine:
         tenant = self.cfg.tenant_of(ds)
         if tenant != p.tenant_id:
             return GovDecision(False, "tenant mismatch", [Step("tenant", False, "dataset belongs to another tenant")])
+        if self.tenant_unknown(tenant):
+            return self._unknown_tenant(tenant)
         steps: list[Step] = []
         rule_ok, rule_why = self.rule_admits(p, ds.access, tenant)
         steps.append(Step(f"rule datasets[{ds.id}].access", rule_ok, rule_why))
@@ -299,6 +338,11 @@ class GovernanceEngine:
         return decision
 
     def column(self, p: Principal, ds: DatasetConfig, name: str, action: str | None) -> GovDecision:
+        tenant = self.cfg.tenant_of(ds)
+        if tenant != p.tenant_id:  # callers authorize the dataset first; never answer for another tenant's field
+            return GovDecision(False, "tenant mismatch", [Step("tenant", False, "dataset belongs to another tenant")])
+        if self.tenant_unknown(tenant):
+            return self._unknown_tenant(tenant)
         col = ds.column(name)
         if col is None:
             return GovDecision(False, f"unknown field '{name}'")
@@ -329,6 +373,9 @@ class GovernanceEngine:
     ) -> tuple[list[ColumnElement], list[str]]:
         """Row conditions statements add to every query of ``action`` on ``ds`` (rules and existing row filters
         are applied by the caller)."""
+        tenant = self.cfg.tenant_of(ds)
+        if tenant != p.tenant_id or self.tenant_unknown(tenant):  # never scope rows for another tenant: no rows
+            return [false()], [f"no rows: dataset of tenant '{tenant}', principal of tenant '{p.tenant_id}'"]
         steps: list[Step] = []
         allows, denies = self._evaluate(p, action, self._dataset_statements(ds, None), {}, steps)
         conds: list[ColumnElement] = []

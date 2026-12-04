@@ -34,10 +34,16 @@ The host never sends WebMind its users or its database. Per request, it presents
 | Claim | Meaning | Example |
 | --- | --- | --- |
 | `sub` | Stable user id | `"u-1042"` |
-| `tenant` | Tenant id; must be allowed for the issuer | `"acme"` |
+| `tenant` | Tenant id; must be allowed for the issuer. **Tenant governance (G3, implemented):** mandatory and must name a configured tenant, or the token is rejected (401) | `"acme"` |
 | `roles` / `groups` | Mapped to customer roles via `claims.roles.map` | `["eng-sde2"]` → `sde_2` |
 | `attributes` (or top-level claims) | Department, team, projects, campus, … | `{"department": "engineering/payments", "projects": ["p1","p7"]}` |
 | `exp`, `iat` | Required | |
+
+**Provisioning tenant identity (G3, as implemented):**
+- **Where the tenant comes from:** the host application decides each user's tenant from its own session or membership data. It writes the tenant into the signed token's `tenant` claim (`issue_token(..., tenant="acme")` in the Python SDK); WebMind never reads a tenant from request bodies, query strings or documents.
+- **Configuring a tenant's governance:** declare its sources and datasets with `tenant: <id>`, and add `security.tenants.<id>` with its own `roles` (optional) and `policies`. Roles in a token resolve only in that tenant.
+- **Embedded SDK:** `WebMind.principal(..., tenant_id=...)` is required in tenant mode, with the same rules as the claim.
+- **Host callback:** the request's `subject.tenant` is the verified tenant. The host is only asked about that tenant's resources.
 
 **Token endpoint response (exists):** `GET <data-token-url>` (with the host's own cookies) returns `{"token": "<jwt>"}`.
 It is sent with `Cache-Control: no-store`.

@@ -259,3 +259,61 @@ security:
   - Row scopes form a union of allows (an allow without `rows` admits every row) minus every deny's rows. Existing `row_filters` and `date_window` still apply on top.
 - **Native host ACLs.** Documents may declare `<meta name="webmind:acl:users|groups">`. The principal must then be listed (by user id, or by its `groups` attribute). `<meta name="webmind:label:KEY">` labels feed `resources.labels` and `label` conditions. Labels are as trustworthy as whoever can publish to the source; `webmind policy validate` warns about `allow` statements that depend on them.
 - **`actions`** limit document and dataset-level statements to those capabilities. Field and row scopes apply to every action.
+
+### Tenant-scoped governance (G3)
+
+Adding `security.tenants` (policy model 2 only) turns on **tenant mode**: each tenant gets its own governance, and
+no tenant ever uses another tenant's roles or statements.
+
+```yaml
+policy_model: 2
+security:
+  roles: { ... }                 # the shared namespace: used by every tenant that does not define its own roles
+  policies:                      # in tenant mode: only explicit cross-tenant baselines, which may only deny
+    - id: suspended-accounts-read-nothing
+      effect: deny
+      scope: all_tenants
+      subjects: { attributes: { account: [suspended] } }
+      resources: { sources: [website, partner_docs] }
+  tenants:
+    default:                     # no `roles`: this tenant uses security.roles
+      policies: [ ... ]          # statements that apply only to this tenant's principals and resources
+    partner:
+      roles:                     # replaces (never merges with) security.roles for this tenant
+        employee: { capabilities: [search, documents:read] }   # independent of default's `employee`
+        editor:   { inherits: [employee], capabilities: [records:read, analytics] }
+      policies: [ ... ]
+sources:
+  - { id: partner_docs, tenant: partner, ... }   # resources still belong to a tenant through `tenant:`
+```
+
+**Semantics:**
+- **Roles:**
+  - A token's roles resolve only in its own tenant's namespace: that tenant's `roles` if it defines them, else `security.roles`.
+  - The same role name in two tenants means two independent roles. `policy validate` reports names defined with different capabilities.
+  - Inheritance never crosses namespaces; an `inherits` naming another tenant's role is rejected, and cycles are rejected per namespace.
+- **Statements:**
+  - A tenant's `policies` apply only to its own principals and resources; they may name only its own sources, datasets and roles.
+  - **Global statements are never implicit.** In tenant mode, a statement in `security.policies` without `scope: all_tenants` is a validation error. `scope: all_tenants` statements apply in every tenant and **may only deny**; a cross-tenant allow is rejected.
+- **Rules:** source, path-rule, dataset, field, `row_filters` and `date_window` rules on a tenant's resources may name only roles of that tenant's namespace.
+- **Tenant context (fail closed):**
+  - Every token must carry the tenant claim (`jwt.tenant_claim`, default `tenant`), naming a tenant the configuration knows: `app.default_tenant`, a tenant of a source or dataset, or a key of `security.tenants`.
+  - A missing, malformed or unknown tenant is rejected with 401; it never falls back to the default tenant.
+  - Anonymous visitors belong to `app.default_tenant`, and `anonymous_roles` must exist in its namespace.
+  - Request parameters and document metadata never select a tenant.
+- **Datasets:** another tenant's dataset answers "unknown dataset", exactly like one that does not exist.
+- **Not in tenant mode:** without `security.tenants`, policy model 2 behaves exactly as in G2, and nothing changes for policy model 1.
+
+**Adopting tenant scopes from a G2 configuration:**
+1. Move each statement from `security.policies` to `security.tenants.<tenant>.policies`, keeping its id. Keep cross-tenant denies in `security.policies` with `scope: all_tenants`.
+2. Optionally, give tenants their own `roles`.
+3. Make sure every token carries the tenant claim.
+4. Preview the change with `webmind policy diff --against new.yaml --personas personas.yaml`; adopting without other changes reports no decision changes.
+5. Restart.
+
+No migration and no re-index are needed; the schema is unchanged.
+
+**Rolling back:** restore the previous `security.policies` and remove `security.tenants`, then restart. Rolling back to policy model 1 also needs `policy_model: 1`.
+
+`examples/basic-website/governance-tenants.yaml` is a complete fragment.
+

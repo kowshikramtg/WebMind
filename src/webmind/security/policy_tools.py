@@ -34,10 +34,19 @@ class Persona:
     tenant: str | None = None
 
 
-def default_personas(cfg: WebMindConfig) -> list[Persona]:
-    """Anonymous plus one signed-in persona per configured role (no attributes)."""
-    out = [Persona("anonymous", None, (), {})]
-    out += [Persona(f"role:{r}", f"persona-{r}", (r,), {}) for r in sorted(cfg.security.roles)]
+def default_personas(cfg: WebMindConfig, tenant: str | None = None) -> list[Persona]:
+    """Anonymous plus one signed-in persona per role (no attributes). Under tenant governance: one persona per role
+    of each tenant's own namespace (or of ``tenant`` only), each in its tenant."""
+    if not cfg.tenant_mode and tenant is None:
+        out = [Persona("anonymous", None, (), {})]
+        out += [Persona(f"role:{r}", f"persona-{r}", (r,), {}) for r in sorted(cfg.security.roles)]
+        return out
+    tenants = [tenant] if tenant is not None else sorted(cfg.known_tenants())
+    out = []
+    for t in tenants:
+        if t == cfg.app.default_tenant:
+            out.append(Persona("anonymous", None, (), {}))
+        out += [Persona(f"{t}:role:{r}", f"persona-{r}", (r,), {}, t) for r in sorted(cfg.security.roles_for(t))]
     return out
 
 
@@ -45,7 +54,7 @@ def principal_for(rt: WebMindRuntime, persona: Persona) -> Principal:
     if persona.user is None:
         return rt.identity.anonymous()
     return rt.policy.build_principal(
-        tenant_id=persona.tenant or rt.cfg.app.default_tenant,
+        tenant_id=rt.identity.resolve_tenant(persona.tenant),
         user_id=persona.user,
         roles=persona.roles,
         attributes=persona.attributes,
@@ -139,35 +148,64 @@ def diff(current: WebMindRuntime, candidate: WebMindRuntime, personas: list[Pers
     return rows
 
 
-def show(cfg: WebMindConfig, rt: WebMindRuntime) -> dict[str, Any]:
+def show(cfg: WebMindConfig, rt: WebMindRuntime, tenant: str | None = None) -> dict[str, Any]:
+    """The effective policy. Without tenant governance (and no ``tenant``): everything, as in G2. With ``tenant``:
+    that tenant's effective policy only. Under tenant governance without ``tenant``: one effective policy per tenant."""
+    if tenant is None and cfg.tenant_mode:
+        return {
+            "policy_model": cfg.policy_model,
+            "tenant_mode": True,
+            "tenants": {t: show(cfg, rt, t) for t in sorted(cfg.known_tenants())},
+        }
+    scoped = tenant is not None
     roles = {
         name: {
             "inherits": rc.inherits,
-            "inherited_roles": sorted(rt.policy.role_closure([name]) - {name}),
-            "capabilities": sorted(rt.policy.capabilities_for([name])),
+            "inherited_roles": sorted(rt.policy.role_closure([name], tenant) - {name}),
+            "capabilities": sorted(rt.policy.capabilities_for([name], tenant)),
         }
-        for name, rc in sorted(cfg.security.roles.items())
+        for name, rc in sorted(cfg.security.roles_for(tenant).items())
     }
     rules: list[dict[str, Any]] = []
     for s in cfg.sources:
+        if scoped and cfg.tenant_of(s) != tenant:
+            continue
         rules.append({"source": s.id, "tenant": cfg.tenant_of(s), "default": s.access.model_dump()})
         for i, pr in enumerate(s.path_rules):
             rules.append({"source": s.id, "path_rule": i, "pattern": pr.pattern, "access": pr.access.model_dump()})
     for d in cfg.datasets:
+        if scoped and cfg.tenant_of(d) != tenant:
+            continue
         rules.append({"dataset": d.id, "tenant": cfg.tenant_of(d), "access": d.access.model_dump()})
         for c in d.columns:
             if c.access is not None:
                 rules.append({"dataset": d.id, "field": c.name, "access": c.access.model_dump()})
+    if not scoped:
+        statements = list(cfg.security.policies)
+    elif rt.governance is not None:
+        statements = rt.governance.statements_for(tenant)
+    else:
+        statements = []
     ha = cfg.security.host_authorization
-    return {
-        "policy_model": cfg.policy_model,
-        "roles": roles,
-        "rules": rules,
-        "statements": [st.model_dump(mode="json", by_alias=True, exclude_none=True) for st in cfg.security.policies],
-        "host_authorization": None
-        if ha is None
-        else {"url": ha.url, "timeout_ms": ha.timeout_ms, "sources": ha.sources, "datasets": ha.datasets},
-    }
+    out: dict[str, Any] = {"policy_model": cfg.policy_model}
+    if scoped:
+        block = cfg.security.tenants.get(tenant)
+        out["tenant"] = tenant
+        out["tenant_mode"] = cfg.tenant_mode
+        out["role_namespace"] = (
+            f"security.tenants.{tenant}.roles" if block is not None and block.roles is not None else "security.roles"
+        )
+    out.update(
+        {
+            "roles": roles,
+            "rules": rules,
+            "statements": [st.model_dump(mode="json", by_alias=True, exclude_none=True) for st in statements],
+            "host_authorization": None
+            if ha is None
+            else {"url": ha.url, "timeout_ms": ha.timeout_ms, "sources": ha.sources, "datasets": ha.datasets},
+        }
+    )
+    return out
 
 
 def parse_personas(data: Any) -> list[Persona]:

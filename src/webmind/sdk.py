@@ -56,8 +56,13 @@ class WebMind:
         ``user_id=None`` means an anonymous visitor (configured anonymous roles)."""
         if user_id is None:
             return self.runtime.identity.anonymous()
+        tenant = (
+            self.runtime.identity.resolve_tenant(tenant_id)  # tenant governance: mandatory and known
+            if self.runtime.identity.tenants is not None
+            else tenant_id or self.config.app.default_tenant
+        )
         return self.runtime.policy.build_principal(
-            tenant_id=tenant_id or self.config.app.default_tenant,
+            tenant_id=tenant,
             user_id=user_id,
             roles=roles or [],
             attributes=attributes or {},

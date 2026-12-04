@@ -14,7 +14,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer). **LB
 | --- | --- | --- | --- | --- |
 | N1 | **Policy tightening does not reach unchanged indexed content** | Reproduced: public file indexed → `path_rule` restricts it → re-sync → still returned to anonymous users until the file content changes (`sync.py:_touch` never refreshes `access`) | **High, P0** | P0-3 |
 | N2 | Role inheritance not applied to access rules | `policy.py:can_access` uses raw token roles; demo config lists every role by hand | Medium (fails closed) | G2 |
-| N3 | Roles are global, not per tenant | `SecurityConfig.roles` | Medium (blocks multi-tenant customer roles) | G3 |
+| N3 | Roles are global, not per tenant (**resolved by G3**: `security.tenants.<id>.roles`) | `SecurityConfig.roles` | Medium (blocks multi-tenant customer roles) | G3 |
 | N4 | No deny, exceptions, user grants or expiry; equality-only row rules | `AccessRule`, `RowFilterConfig` | Medium (product) | G2 |
 | N5 | No claim mapping (IdP groups → roles) | fixed `roles_claim` / `attributes_claim` | Medium (integration friction) | G1 |
 | N6 | Audit lacks the deciding policy version/statement | `security/audit.py` | Medium (governance) | G2 |
@@ -96,10 +96,10 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 Deviations, documented in GOVERNANCE_MODEL §0:
 - Exemptions stay exact-role.
 - The host callback is configured per source/dataset.
-- Statements are global (per-tenant blocks are G3).
+- Statements were global in G2; G3 adds per-tenant blocks.
 
 Remaining for G4: admin policy API, `who`. | | Tests: `tests/security/test_governance_v2.py` (48), PostgreSQL end-to-end, model 1 differential (145 live decisions identical) |
-| G3 | **Per-tenant governance:** `tenants.<id>.{issuers, attributes, roles, policies}`; global roles as a shared base; tenant-scoped admin capability (audit P2-13) | M | Two tenants with conflicting role names resolve independently; tenant admin cannot explain/simulate/read audit for another tenant |
+| G3 · **governance done 2026-12-04** | **Per-tenant governance:** `security.tenants.<id>.{roles, policies}` with the shared `security.roles` as the base for tenants without their own; deny-only `all_tenants` baselines; mandatory, configured tenant context; S14 fixed in tenant mode. **Not done:** per-tenant `issuers`/`attributes` (needs G1 claim mapping) and the tenant-scoped admin capability (audit P2-13) | M | Two tenants with conflicting role names resolve independently (tested, SQLite and PostgreSQL); cross-tenant references rejected; tenant admin isolation still open |
 | G4 | **Access Studio CLI/API:** `policy lint/explain/simulate/who/diff`, `personas.yaml`, `/v1/admin/policy/*` | M | Simulator ≡ live path for all fixtures; `diff` lists gained/lost resources and fields per persona; lint catches unknown refs, shadowed allows, expired grants, missing reasons, sensitive public columns |
 
 ### Phase 3: Connections and configuration engine · ~5–6 engineer-weeks · LB

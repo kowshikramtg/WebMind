@@ -70,3 +70,26 @@ def test_shipped_governance_v2_fragment_applies_to_the_demo(tmp_path, monkeypatc
     ]
     assert loaded.origins["policy_model"] == "webmind.d/30-governance.yaml"
     assert [f for f in loaded.findings if f.severity == "error"] == []
+
+
+def test_shipped_tenant_governance_fragment_applies_to_the_demo(tmp_path, monkeypatch):
+    """examples/basic-website/governance-tenants.yaml (G3) merges into the demo and validates."""
+    import shutil
+
+    from webmind.core.config_service import ConfigService
+
+    monkeypatch.setenv("WEBMIND_JWT_SECRET", "x" * 48)
+    shutil.copy(ROOT / "examples" / "basic-website" / "webmind.yaml", tmp_path / "webmind.yaml")
+    (tmp_path / "webmind.d").mkdir()
+    shutil.copy(
+        ROOT / "examples" / "basic-website" / "governance-tenants.yaml", tmp_path / "webmind.d" / "30-governance.yaml"
+    )
+    cfg = ConfigService(tmp_path / "webmind.yaml").load()
+    assert cfg.config.policy_model == 2 and cfg.config.tenant_mode
+    assert [st.id for st in cfg.config.security.policies] == ["suspended-accounts-read-nothing"]
+    assert [st.id for st in cfg.config.security.tenants["default"].policies] == [
+        "students-never-read-internal",
+        "reviewers-see-finished-work-only",
+        "revenue-for-finance-staff",
+    ]
+    assert [f for f in cfg.findings if f.severity == "error"] == []
