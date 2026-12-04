@@ -87,6 +87,9 @@ class Resource(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # Outgoing links (website sources) so unchanged pages (HTTP 304) still feed discovery.
     links: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # Native host ACL metadata ({"acl": {"users": [...], "groups": [...]}, "labels": {...}}); policy model 2.
+    # NULL = not extracted yet (resources indexed before migration 0003).
+    native: Mapped[dict[str, Any] | None] = mapped_column("native_metadata", JSON, nullable=True)
 
     versions: Mapped[list[ResourceVersion]] = relationship(
         back_populates="resource", cascade="all, delete-orphan", order_by="ResourceVersion.version"

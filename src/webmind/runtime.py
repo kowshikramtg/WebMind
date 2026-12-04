@@ -24,6 +24,8 @@ from webmind.providers.base import EmbeddingProvider, LLMProvider, Reranker
 from webmind.providers.embeddings import create_embedder, create_reranker
 from webmind.providers.llm import create_llm
 from webmind.security.audit import AuditLogger
+from webmind.security.governance import GovernanceEngine
+from webmind.security.host_authz import HostAuthorizer
 from webmind.security.identity import IdentityVerifier
 from webmind.security.policy import PolicyEngine
 from webmind.storage.database import Database
@@ -64,9 +66,26 @@ class WebMindRuntime:
             PgVectorStore(self.db) if cfg.vector_store.provider == "pgvector" else DatabaseVectorStore(self.db)
         )
         self.keyword = keyword_index_for(self.db)
-        self.retriever = Retriever(cfg, self.db, self.policy, self.embedder, self.vectors, self.keyword, self.reranker)
+        # Policy model 2: the governance engine and (optionally) the host authorization callback.
+        self.governance: GovernanceEngine | None = GovernanceEngine(cfg, self.policy) if cfg.policy_model == 2 else None
+        self.host_authz: HostAuthorizer | None = (
+            HostAuthorizer(cfg.security.host_authorization, audit=self.audit)
+            if self.governance is not None and cfg.security.host_authorization is not None
+            else None
+        )
+        self.retriever = Retriever(
+            cfg,
+            self.db,
+            self.policy,
+            self.embedder,
+            self.vectors,
+            self.keyword,
+            self.reranker,
+            governance=self.governance,
+            host=self.host_authz,
+        )
         self.sync_engine = SyncEngine(cfg, self.db, self.cas, self.embedder, self.vectors)
-        self.datasets = DatasetRegistry(cfg, self.policy)
+        self.datasets = DatasetRegistry(cfg, self.policy, governance=self.governance, host=self.host_authz)
         self.exports = ExportService(cfg, self.db, self.store)
         self.tools: ToolRegistry = default_registry()
         self.orchestrator: Orchestrator = create_orchestrator(self)
@@ -260,7 +279,15 @@ class WebMindRuntime:
         with self.db.session() as s:
             res = s.get(Resource, resource_id)
             if res is None or not self.retriever.resource_decision(
-                principal, tenant_id=res.tenant_id, source_id=res.connector_id, status=res.status, access=res.access
+                principal,
+                tenant_id=res.tenant_id,
+                source_id=res.connector_id,
+                status=res.status,
+                access=res.access,
+                uri=res.uri,
+                public_url=res.public_url,
+                native=res.native,
+                host=True,
             ):
                 raise NotFoundError("resource not found")
             chunks = (

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import re
 from pathlib import PurePosixPath
+from typing import Any
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
@@ -173,6 +174,33 @@ class _HtmlWalker:
                 self.buf.append("\n")
 
 
+_NATIVE_META = re.compile(r"^webmind:(acl:(users|groups)|label:([a-z0-9_.-]{1,64}))$", re.I)
+
+
+def _native_metadata(soup: BeautifulSoup) -> dict[str, Any]:
+    """Host-declared ACL and labels: <meta name="webmind:acl:groups" content="hr, finance">,
+    <meta name="webmind:acl:users" content="u1,u2">, <meta name="webmind:label:dept" content="hr">.
+    ACLs can only narrow access (policy model 2); labels are as trustworthy as the source's authors."""
+    acl: dict[str, list[str]] = {}
+    labels: dict[str, str] = {}
+    for tag in soup.find_all("meta", attrs={"name": True}):
+        m = _NATIVE_META.match(str(tag.get("name", "")).strip())
+        if not m:
+            continue
+        content = str(tag.get("content", "")).strip()
+        if m.group(2):
+            values = sorted({v.strip() for v in content.split(",") if v.strip()})
+            acl[m.group(2).lower()] = sorted(set(acl.get(m.group(2).lower(), [])) | set(values))
+        else:
+            labels[m.group(3).lower()] = content
+    out: dict[str, Any] = {}
+    if acl:
+        out["acl"] = acl
+    if labels:
+        out["labels"] = labels
+    return out
+
+
 def parse_html(content: bytes | str) -> ParsedDocument:
     soup = BeautifulSoup(content, "html.parser")
     robots = soup.find("meta", attrs={"name": re.compile("^robots$", re.I)})
@@ -184,6 +212,7 @@ def parse_html(content: bytes | str) -> ParsedDocument:
     canon = soup.find("link", rel=lambda v: v and "canonical" in v)
     canonical = str(canon.get("href")) if canon and canon.get("href") else None
     links = [str(a["href"]) for a in soup.find_all("a", href=True)]
+    native = _native_metadata(soup)
 
     root = soup.find("main") or soup.find(attrs={"role": "main"}) or soup.find("article") or soup.body or soup
     walker = _HtmlWalker()
@@ -200,6 +229,7 @@ def parse_html(content: bytes | str) -> ParsedDocument:
         canonical_url=canonical,
         noindex=noindex,
         content_type="text/html",
+        native=native,
     )
 
 

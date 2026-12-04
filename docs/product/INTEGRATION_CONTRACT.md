@@ -42,7 +42,17 @@ The host never sends WebMind its users or its database. Per request, it presents
 **Token endpoint response (exists):** `GET <data-token-url>` (with the host's own cookies) returns `{"token": "<jwt>"}`.
 It is sent with `Cache-Control: no-store`.
 
-## 3. Host authorization callback contract (new, optional)
+## 3. Host authorization callback contract (implemented in G2, policy model 2)
+
+> **As implemented (2026-12-04):**
+> - **Configuration:** `security.host_authorization` with `url`, `secret` (≥ 32 chars; HMAC-SHA256 over the raw body in `X-WebMind-Signature`), `timeout_ms` (default 500), `batch_size` (default 100), and the `sources` / `datasets` it applies to.
+> - **Request:** carries `request_id`, `issued_at`, `subject` (`type`, `id`, `tenant`, `authenticated`, `roles`), `action` and `evaluations` (`resource.type` `document`/`dataset`, `id` = document URI or dataset id, `source`).
+> - **Response:** `{request_id, evaluations: [{decision: true|false}]}`, positional and complete, with JSON booleans only. Anything else, a non-200 status or a timeout denies every item of the request.
+> - **Narrowing only:** the host is never asked about resources WebMind policy denied.
+> - **No caching:** a host revocation applies to the next request.
+> - **Audit:** each call is audited (`host_authz`: counts and outcome).
+>
+> The design text below remains the reference for intent; a per-statement `when.external` is not implemented (the callback applies per source/dataset).
 
 Used only for sources or datasets whose policy statements say `when: {external: <id>}` ([GOVERNANCE_MODEL §8](GOVERNANCE_MODEL.md#83-chosen-architecture-policy-engine-as-the-single-decision-point-host-facts-as-inputs-hybrid-d--c1--c2--c3)).
 The shape follows the batch "evaluations" style of the OpenID AuthZEN authorization API, so an existing PDP can answer.

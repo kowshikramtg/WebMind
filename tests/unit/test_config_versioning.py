@@ -63,7 +63,7 @@ def _err(**keys) -> str:
 
 
 def test_supported_values_are_exactly_one():
-    assert SUPPORTED_CONFIG_VERSIONS == (1,) and SUPPORTED_POLICY_MODELS == (1,)
+    assert SUPPORTED_CONFIG_VERSIONS == (1,) and SUPPORTED_POLICY_MODELS == (1, 2)
 
 
 def test_neither_key_defaults_to_one_and_is_not_marked_explicit():
@@ -100,11 +100,17 @@ def test_config_version_below_one_is_rejected(value):
     assert "configuration versions start at 1" in _err(version=value)
 
 
-@pytest.mark.parametrize("value", [2, 3, "2"])
-def test_policy_model_two_is_not_implemented(value):
+@pytest.mark.parametrize("value", [2, "2"])
+def test_policy_model_two_is_supported_explicitly(value):
+    c = cfg(policy_model=value)
+    assert c.policy_model == 2 and "policy_model" in c.model_fields_set  # opt-in, never a default
+
+
+@pytest.mark.parametrize("value", [3, 99, "3"])
+def test_policy_models_beyond_two_are_rejected(value):
     msg = _err(policy_model=value)
-    assert "`policy_model:" in msg and "(supported: 1)" in msg
-    assert "policy model 2 is planned but not implemented" in msg and "set `policy_model: 1`" in msg
+    assert "`policy_model:" in msg and "(supported: 1, 2)" in msg
+    assert "implements policy models 1 and 2" in msg
 
 
 @pytest.mark.parametrize("value", [0, -3])
@@ -167,8 +173,8 @@ def test_environment_variable_substitution_path(tmp_path, monkeypatch):
     with pytest.raises(ConfigurationError, match="not supported"):
         load_config(path)
     monkeypatch.setenv("WM_CFG_VERSION", "1")
-    monkeypatch.setenv("WM_POLICY_MODEL", "2")
-    with pytest.raises(ConfigurationError, match="not implemented"):
+    monkeypatch.setenv("WM_POLICY_MODEL", "3")
+    with pytest.raises(ConfigurationError, match="not supported"):
         load_config(path)
     monkeypatch.setenv("WM_POLICY_MODEL", "true")
     with pytest.raises(ConfigurationError, match="whole number"):
@@ -187,7 +193,7 @@ def test_webmind_config_environment_selects_the_file(tmp_path, monkeypatch):
 def test_direct_model_construction_follows_the_same_rules():
     assert WebMindConfig().version == 1
     assert WebMindConfig(version="1", policy_model=1).policy_model == 1
-    for bad in ({"version": 2}, {"policy_model": 2}, {"version": True}, {"policy_model": 1.0}, {"version": ""}):
+    for bad in ({"version": 2}, {"policy_model": 3}, {"version": True}, {"policy_model": 1.0}, {"version": ""}):
         with pytest.raises(ValidationError):
             WebMindConfig.model_validate(bad)
 
@@ -196,8 +202,8 @@ def test_sdk_path(tmp_path):
     from webmind import WebMind
 
     assert WebMind(_write(tmp_path, "policy_model: 1\n")).config.policy_model == 1
-    with pytest.raises(ConfigurationError, match="not implemented"):
-        WebMind(_write(tmp_path, "policy_model: 2\n"))
+    with pytest.raises(ConfigurationError, match="not supported"):
+        WebMind(_write(tmp_path, "policy_model: 3\n"))
 
 
 def test_cli_init_writes_explicit_keys_that_load(tmp_path):

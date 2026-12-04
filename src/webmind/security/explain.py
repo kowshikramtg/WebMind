@@ -164,7 +164,7 @@ def explain_resource(
         if source_id:
             q = q.where(Resource.connector_id == source_id)
         rows = s.execute(q).scalars().all()
-        matches = [(r.connector_id, r.uri, r.public_url, r.status, r.access) for r in rows]
+        matches = [(r.connector_id, r.uri, r.public_url, r.status, r.access, r.native) for r in rows]
     if not matches:
         exp.steps.append(Step("resource lookup", False, f"no indexed resource '{uri}' in tenant '{p.tenant_id}'"))
         exp.reason = "not found in your tenant (the API answers 'not found' and never reveals other tenants)"
@@ -172,8 +172,22 @@ def explain_resource(
     if len(matches) > 1:
         sources = ", ".join(sorted(m[0] for m in matches))
         raise QueryValidationError(f"'{uri}' matches resources of several sources ({sources}); pass --source")
-    connector_id, res_uri, public_url, status, access = matches[0]
+    connector_id, res_uri, public_url, status, access, native = matches[0]
     exp.target.update(source=connector_id, uri=res_uri, public_url=public_url)
+    if rt.governance is not None:  # policy model 2: the live decision with its trace (host callback included)
+        decision = rt.retriever.resource_decision(
+            p,
+            tenant_id=p.tenant_id,
+            source_id=connector_id,
+            status=status,
+            access=access,
+            uri=res_uri,
+            public_url=public_url,
+            native=native,
+            action=action,
+            host=True,
+        )
+        return _finish_v2(exp, cap, decision)
     exp.rule = dict(access)
 
     decision = rt.retriever.resource_decision(
@@ -192,6 +206,20 @@ def explain_resource(
 
     exp.decision = "ALLOW" if cap.passed and decision.allowed else "DENY"
     exp.reason = cap.detail if not cap.passed else _resource_detail(decision.reason, access, p)
+    return exp
+
+
+def _finish_v2(exp: Explanation, cap: Step, decision: Any) -> Explanation:
+    """Copy a policy model 2 decision trace into the explanation."""
+    exp.steps.extend(Step(s.check, s.passed, s.detail) for s in decision.steps)
+    exp.rule = decision.rule
+    if decision.allows:
+        exp.notes.append("allowing statements: " + ", ".join(decision.allows))
+    if decision.denies:
+        exp.notes.append("denying statements: " + ", ".join(decision.denies))
+    exp.notes.append("policy model 2: rules evaluated from the current configuration at request time")
+    exp.decision = "ALLOW" if cap.passed and decision.allowed else "DENY"
+    exp.reason = cap.detail if not cap.passed else decision.reason
     return exp
 
 
@@ -247,6 +275,8 @@ def explain_dataset(
         exp.reason = cap.detail
         return exp
     exp.rule = ds.access.model_dump()
+    if rt.governance is not None:
+        return _explain_dataset_v2(rt, p, ds, column, action, exp)
     try:
         rt.datasets.authorize(p, ds, action)  # the live check: capability, then the dataset rule
     except AuthorizationError:
@@ -306,4 +336,57 @@ def explain_dataset(
     )
     if any("no rows" in n or "outside your permitted window" in n for n in notes):
         exp.reason = f"allowed ({kind}), but the row scope matches no rows"
+    return exp
+
+
+def _explain_dataset_v2(
+    rt: WebMindRuntime, p: Principal, ds: Any, column: str | None, action: str, exp: Explanation
+) -> Explanation:
+    """Policy model 2: the live dataset, field and row-scope functions, with their traces."""
+    d = rt.datasets.dataset_decision(p, ds, action)
+    exp.steps.extend(Step(s.check, s.passed, s.detail) for s in d.steps)
+    exp.rule = d.rule
+    try:
+        rt.datasets.authorize(p, ds, action)  # the live check: capability, decision, then the host callback
+    except AuthorizationError as exc:
+        why = d.reason if not d.allowed else str(exc).split("(", 1)[-1].rstrip(")")
+        if d.allowed:
+            exp.steps.append(Step("host authorization", False, why))
+        exp.reason = why
+        return exp
+    used: list[str] = []
+    if column is not None:
+        if ds.column(column) is None:
+            exp.steps.append(Step(f"field '{column}'", False, f"dataset '{ds.id}' has no field '{column}'"))
+            exp.reason = f"unknown field '{column}'"
+            return exp
+        cd = rt.datasets.column_decision(p, ds, column)
+        exp.steps.extend(Step(s.check, s.passed, s.detail) for s in getattr(cd, "steps", []))
+        exp.steps.append(Step(f"field '{column}'", cd.allowed, cd.reason))
+        if cd.allowed is False:
+            exp.reason = cd.reason
+            return exp
+        used = [column]
+    raw = action in ("records:read", "export")
+    if raw:
+        try:
+            rt.datasets.compile_records(p, RecordQuery(dataset=ds.id, columns=[column] if column else None))
+        except AuthorizationError as exc:
+            exp.steps.append(Step("visible fields", False, str(exc)))
+            exp.reason = str(exc)
+            return exp
+    conds, notes = rt.datasets._scope(ds, rt.datasets._table(ds), p, None, None, used=used, raw=raw)
+    exp.row_scope = notes
+    if conds:
+        engine = rt.datasets._engine(ds)
+        exp.row_sql = str(and_(*conds).compile(dialect=engine.dialect, compile_kwargs={"literal_binds": True}))
+    exp.decision = "ALLOW"
+    kind = "raw rows" if raw else "aggregates"
+    exp.reason = f"{d.reason}; {kind}" + ("; limited by the row scope below" if notes else " over the whole dataset")
+    if any("no rows" in n or "outside your permitted window" in n for n in notes) or (exp.row_sql or "").strip() in (
+        "0 = 1",
+        "false",
+    ):
+        exp.reason = f"allowed ({kind}), but the row scope matches no rows"
+    exp.notes.append("policy model 2: rules evaluated from the current configuration at request time")
     return exp

@@ -87,7 +87,18 @@ Phases 2 and 3 can run in parallel with two engineers; they share only the confi
 | ID | Task | Size | Acceptance criteria |
 | --- | --- | --- | --- |
 | G1 | **Identity:** `KeyProvider` (static, key set, JWKS with cache + `kid` refresh), OIDC discovery, claim mapping (claim paths, group→role map, attribute normalization, hierarchical values), tenant–issuer binding, `audience` required in production. Includes audit P1-5 | M | JWKS rotation test; RS256/ES256 tests; Entra-style `groups` GUID mapping test; a token for tenant B from tenant A's issuer → 401; sample-token "map preview" matches the live Principal |
-| G2 | **Policy model 2 + compiler:** statements (allow/deny, subjects incl. users, `exact`, resources incl. paths/labels/datasets/columns, actions, rows with `any/all`, `eq/in/prefix/between`, `when.date_window`, `except`, `expires`, `reason`); role closure; immutable compiled bundle with `policy_version`; **query-time evaluation over resource descriptors with SQL pushdown** (absorbs audit P2-4, structurally fixes N1); audit records `policy_version` + deciding statement; v1 → v2 compilation; `webmind config upgrade --policy-model 2` | L | Every cell of the GOVERNANCE_MODEL §5 table passes as a test; v1 configs produce identical decisions to 0.1 on the existing 51 security tests; precedence/expiry/except tests; 50k-resource pre-filter < 50 ms p95; no unbounded `IN` lists |
+| G2 · **done 2026-12-04** | **Policy model 2 + compiler:** statements (allow/deny, subjects incl. users, `exact`, resources incl. paths/labels/datasets/columns, actions, rows with `any/all`, `eq/in/prefix/between`, `when.date_window`, `except`, `expires`, `reason`); role closure; immutable compiled bundle with `policy_version`; **query-time evaluation over resource descriptors with SQL pushdown** (absorbs audit P2-4, structurally fixes N1); audit records `policy_version` + deciding statement; v1 → v2 compilation; `webmind config upgrade --policy-model 2` | L | Every cell of the GOVERNANCE_MODEL §5 table passes as a test; v1 configs produce identical decisions to 0.1 on the existing 51 security tests; precedence/expiry/except tests; 50k-resource pre-filter < 50 ms p95; no unbounded `IN` lists |
+| G2 notes | Delivered:
+- `policy_model: 2`, statements, inheritance with cycle rejection, structured conditions, statement row and field scopes.
+- Query-time document rules, native ACL metadata (migration 0003), the host authorization callback.
+- `policy explain|show|validate|simulate|diff`.
+
+Deviations, documented in GOVERNANCE_MODEL §0:
+- Exemptions stay exact-role.
+- The host callback is configured per source/dataset.
+- Statements are global (per-tenant blocks are G3).
+
+Remaining for G4: admin policy API, `who`. | | Tests: `tests/security/test_governance_v2.py` (48), PostgreSQL end-to-end, model 1 differential (145 live decisions identical) |
 | G3 | **Per-tenant governance:** `tenants.<id>.{issuers, attributes, roles, policies}`; global roles as a shared base; tenant-scoped admin capability (audit P2-13) | M | Two tenants with conflicting role names resolve independently; tenant admin cannot explain/simulate/read audit for another tenant |
 | G4 | **Access Studio CLI/API:** `policy lint/explain/simulate/who/diff`, `personas.yaml`, `/v1/admin/policy/*` | M | Simulator ≡ live path for all fixtures; `diff` lists gained/lost resources and fields per persona; lint catches unknown refs, shadowed allows, expired grants, missing reasons, sensitive public columns |
 

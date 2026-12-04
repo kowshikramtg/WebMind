@@ -399,6 +399,7 @@ class ConfigService:
                 if name not in roles:
                     out.append(Finding("warning", f"{path}.roles", f"unknown role '{name}' (it can never match)"))
 
+        out.extend(ConfigService._check_governance(cfg, roles))
         for s in cfg.sources:
             rule(f"sources[{s.id}].access", s.access)
             for i, pr in enumerate(s.path_rules):
@@ -421,6 +422,53 @@ class ConfigService:
                         out.append(
                             Finding("warning", f"datasets[{d.id}].date_window.unless_roles", f"unknown role '{name}'")
                         )
+        return out
+
+    @staticmethod
+    def _check_governance(cfg: WebMindConfig, roles: set[str]) -> list[Finding]:
+        from webmind.security.policy import CAPABILITIES  # vocabulary only; no policy evaluation here
+
+        out: list[Finding] = []
+        if cfg.policy_model == 1:
+            from webmind.core.config import _role_cycle
+
+            cycle = _role_cycle(cfg.security.roles)
+            if cycle:
+                out.append(
+                    Finding(
+                        "warning",
+                        "security.roles",
+                        f"circular inheritance {' -> '.join(cycle)} (tolerated by policy model 1, rejected by model 2)",
+                    )
+                )
+            return out
+        today = datetime.now(timezone.utc).date()
+        doc_sources = {s.id: s for s in cfg.sources}
+        for st in cfg.security.policies:
+            path = f"security.policies[{st.id}]"
+            for name in [*st.subjects.roles, *(st.except_.roles if st.except_ else [])]:
+                if name not in roles:
+                    out.append(Finding("warning", path, f"unknown role '{name}' (it can never match)"))
+            for action in st.actions:
+                if action not in CAPABILITIES:
+                    out.append(
+                        Finding("warning", path, f"unknown action '{action}' (the statement never applies to it)")
+                    )
+            if st.expires is not None and st.expires < today:
+                out.append(Finding("warning", path, f"expired on {st.expires}; it no longer applies"))
+            if st.effect == "allow" and (st.resources.labels or any(c.label for c in st.conditions)):
+                srcs = st.resources.sources or sorted(doc_sources)
+                out.append(
+                    Finding(
+                        "warning",
+                        path,
+                        "allows by document labels; labels come from document content, so anyone who can publish to "
+                        f"{', '.join(srcs)} can set them (prefer labels in deny statements or narrow conditions)",
+                    )
+                )
+        ha = cfg.security.host_authorization
+        if ha is not None and ha.url.startswith("http://") and cfg.app.environment == "production":
+            out.append(Finding("warning", "security.host_authorization.url", "plain http in production"))
         return out
 
     # -- inspection ----------------------------------------------------------------------

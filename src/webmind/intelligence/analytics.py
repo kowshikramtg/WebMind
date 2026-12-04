@@ -48,7 +48,9 @@ from sqlalchemy.sql import ColumnElement, Select
 from webmind.core.config import DatasetConfig, WebMindConfig, parse_iso_date
 from webmind.core.errors import AuthorizationError, ConfigurationError, QueryValidationError
 from webmind.core.types import ChartSeries, ChartSpec, Principal, TableResult
-from webmind.security.policy import PolicyEngine
+from webmind.security.governance import GovDecision, GovernanceEngine
+from webmind.security.host_authz import HostAuthorizer, HostItem
+from webmind.security.policy import Decision, PolicyEngine
 
 # ----------------------------------------------------------------- query specs
 
@@ -199,9 +201,18 @@ def _jsonable(v: Any) -> Any:
 class DatasetRegistry:
     """Owns dataset definitions, read-only engines, query compilation and execution."""
 
-    def __init__(self, cfg: WebMindConfig, policy: PolicyEngine) -> None:
+    def __init__(
+        self,
+        cfg: WebMindConfig,
+        policy: PolicyEngine,
+        *,
+        governance: GovernanceEngine | None = None,
+        host: HostAuthorizer | None = None,
+    ) -> None:
         self.cfg = cfg
         self.policy = policy
+        self.governance = governance  # set when policy_model: 2
+        self.host = host
         self._engines: dict[str, Engine] = {}
         self._tables: dict[str, Table] = {}
         self._lock = threading.Lock()
@@ -214,19 +225,40 @@ class DatasetRegistry:
             raise QueryValidationError(f"unknown dataset '{dataset_id}'") from exc
 
     def accessible(self, principal: Principal) -> list[DatasetConfig]:
+        if self.governance is not None:
+            return [d for d in self.cfg.datasets if self.governance.dataset(principal, d, "analytics")]
         return [
             d for d in self.cfg.datasets if self.policy.can_access(principal, d.access, tenant_id=self.cfg.tenant_of(d))
         ]
 
+    def dataset_decision(self, principal: Principal, ds: DatasetConfig, capability: str) -> Decision | GovDecision:
+        """The dataset-level decision ``authorize`` enforces (also used by ``webmind policy explain``)."""
+        if self.governance is not None:
+            return self.governance.dataset(principal, ds, capability)
+        return self.policy.can_access(principal, ds.access, tenant_id=self.cfg.tenant_of(ds))
+
+    def column_decision(self, principal: Principal, ds: DatasetConfig, name: str) -> Decision | GovDecision:
+        """The field-level decision every query part (select, filter, group, aggregate, order, dates) uses."""
+        if self.governance is not None:
+            return self.governance.column(principal, ds, name, None)
+        col = ds.column(name)
+        if col is None:
+            return Decision(False, f"unknown field '{name}'")
+        if col.access is None:
+            return Decision(True, "unprotected field")
+        return self.policy.can_access(principal, col.access, tenant_id=self.cfg.tenant_of(ds))
+
+    def _exempt(self, principal: Principal, roles: list[str]) -> bool:
+        # Exemptions remove a restriction, so they match assigned roles only in both policy models: inheriting
+        # an exempt role (e.g. reviewer -> employee) must not silently widen row access.
+        return self.policy.exempt(principal, roles)
+
     # -- field-level policy ---------------------------------------------------------
     def column_allowed(self, principal: Principal, ds: DatasetConfig, name: str) -> bool:
         """May ``principal`` reference column ``name`` in any part of a query?"""
-        col = ds.column(name)
-        if col is None:
+        if ds.column(name) is None:
             return False
-        if col.access is None:
-            return True
-        return bool(self.policy.can_access(principal, col.access, tenant_id=self.cfg.tenant_of(ds)))
+        return bool(self.column_decision(principal, ds, name))
 
     def require_column(self, principal: Principal, ds: DatasetConfig, name: str) -> None:
         if ds.column(name) is not None and not self.column_allowed(principal, ds, name):
@@ -264,13 +296,24 @@ class DatasetRegistry:
             return self._tables[ds.id]
 
     # -- authorization & scoping --------------------------------------------------
-    def authorize(self, principal: Principal, ds: DatasetConfig, capability: str) -> None:
+    def authorize(self, principal: Principal, ds: DatasetConfig, capability: str, *, host: bool = True) -> None:
         self.policy.require_capability(principal, capability)
-        decision = self.policy.can_access(principal, ds.access, tenant_id=self.cfg.tenant_of(ds))
+        decision = self.dataset_decision(principal, ds, capability)
         if not decision:
             raise AuthorizationError(
                 f"access to dataset '{ds.id}' denied ({decision.reason})", action=capability, resource=ds.id
             )
+        if host and self.governance is not None and self.host is not None and self.host.applies_to_dataset(ds.id):
+            result = self.host.check(principal, [HostItem("dataset", ds.id)], capability)
+            if not (result.decisions and result.decisions[0]):
+                why = (
+                    "the host application denied it"
+                    if result.outcome == "ok"
+                    else (f"host authorization failed ({result.outcome}); denied (fail closed)")
+                )
+                raise AuthorizationError(
+                    f"access to dataset '{ds.id}' denied ({why})", action=capability, resource=ds.id
+                )
 
     def _scope(
         self,
@@ -294,9 +337,7 @@ class DatasetRegistry:
             conds.append(table.c[ds.tenant_column] == principal.tenant_id)
             notes.append(f"tenant = {principal.tenant_id}")
         for rf in ds.row_filters:
-            if self.policy.exempt(principal, rf.unless_roles) or (
-                rf.applies_to == "protected_fields" and not protected
-            ):
+            if self._exempt(principal, rf.unless_roles) or (rf.applies_to == "protected_fields" and not protected):
                 continue
             val = principal.attributes.get(rf.equals_attribute)
             if val is None or val == [] or val == "":
@@ -315,7 +356,7 @@ class DatasetRegistry:
         dw = ds.date_window
         if (
             dw
-            and not self.policy.exempt(principal, dw.unless_roles)
+            and not self._exempt(principal, dw.unless_roles)
             and not (dw.applies_to == "protected_fields" and not protected)
         ):
             for attr, is_from in ((dw.from_attribute, True), (dw.to_attribute, False)):
@@ -348,6 +389,10 @@ class DatasetRegistry:
                     conds.append(col <= eff_to)
         if eff_from or eff_to:
             notes.append(f"{ds.date_column} between {eff_from or '…'} and {eff_to or '…'}")
+        if self.governance is not None:  # statements' row scopes (rules and row_filters above still apply)
+            more, more_notes = self.governance.row_scope(principal, ds, table, None)
+            conds.extend(more)
+            notes.extend(more_notes)
         return conds, notes
 
     def _user_filters(

@@ -97,3 +97,59 @@ async def test_pgvector_runtime_end_to_end(demo_dir, pg_schema):
     with pytest.raises(Exception, match="(?i)read-only"), engine.begin() as c:
         c.execute(text("DELETE FROM projects"))
     await rt.close()
+
+
+async def test_governance_v2_on_postgresql(demo_dir, pg_schema):
+    """Policy model 2 with a PostgreSQL metadata database and a PostgreSQL dataset: migration 0003, query-time
+    document decisions, native metadata JSON, statement row scopes compiled for PostgreSQL."""
+    from sqlalchemy import update
+    from tests.security.test_governance_v2 import HANDBOOK, v2_dict, who
+
+    from webmind.core.errors import NotFoundError
+    from webmind.intelligence.analytics import RecordQuery
+    from webmind.storage.models import Resource
+
+    url = _url_with_schema(pg_schema)
+    src = sqlite3.connect(demo_dir / "generated" / "records.db")
+    eng = create_engine(url)
+    with eng.begin() as c:
+        c.execute(
+            text(
+                "CREATE TABLE projects (id int, name text, department text, status text, created_at date, budget float)"
+            )
+        )
+        for row in src.execute("select * from projects"):
+            c.execute(
+                text("INSERT INTO projects VALUES (:a,:b,:c,:d,CAST(:e AS date),:f)"),
+                dict(zip("abcdef", row, strict=True)),
+            )
+    eng.dispose()
+    data = v2_dict(demo_dir)
+    data["database"] = {"url": url}
+    for ds in data["datasets"]:
+        ds["connection"] = url
+    data["datasets"] = [d for d in data["datasets"] if d["id"] in ("projects", "projects_private")]
+    rt = WebMindRuntime(config_from_dict(data, base_dir=demo_dir), llm=False, reranker=False)
+    await rt.initialize()
+    try:
+        await rt.sync()
+        with rt.db.engine.connect() as conn:
+            assert (
+                conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+                == "0003_resource_native_metadata"
+            )
+        with rt.db.session() as s:
+            assert s.query(Resource).filter(Resource.native.is_(None)).count() == 0  # JSON column populated on PG
+            s.execute(update(Resource).values(access={"visibility": "public", "roles": [], "attributes": {}}))
+            hid = s.query(Resource.id).filter(Resource.uri == HANDBOOK).scalar()
+        with pytest.raises(NotFoundError):  # query time: the corrupted snapshot is ignored
+            rt.resource_chunks(who(rt), hid)
+        with pytest.raises(NotFoundError):  # the intern deny statement applies
+            rt.resource_chunks(who(rt, "tom", ["intern"]), hid)
+        assert rt.resource_chunks(who(rt, "mo", ["employee"]), hid)
+        q = RecordQuery(dataset="projects_private", columns=["department", "status"])
+        rows = (await rt.datasets.query_records(who(rt, "d", ["employee"], department="research"), q)).rows
+        assert rows and {r["department"] for r in rows} == {"research"} and "planned" not in {r["status"] for r in rows}
+        assert (await rt.datasets.query_records(who(rt, "x", ["employee"]), q)).rows == []  # missing attribute
+    finally:
+        await rt.close()

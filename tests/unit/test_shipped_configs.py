@@ -47,3 +47,26 @@ def test_cli_index_and_ask(tmp_path, capsys):
     assert main(["ask", "When are you open?", "--config", cfg]) == 0
     assert "9 to 5" in capsys.readouterr().out
     assert main(["connectors", "list", "--config", cfg]) == 0
+
+
+def test_shipped_governance_v2_fragment_applies_to_the_demo(tmp_path, monkeypatch):
+    """examples/basic-website/governance-v2.yaml merges into the demo as a webmind.d fragment and validates."""
+    import shutil
+
+    from webmind.core.config_service import ConfigService
+
+    monkeypatch.setenv("WEBMIND_JWT_SECRET", "x" * 48)
+    shutil.copy(ROOT / "examples" / "basic-website" / "webmind.yaml", tmp_path / "webmind.yaml")
+    (tmp_path / "webmind.d").mkdir()
+    shutil.copy(
+        ROOT / "examples" / "basic-website" / "governance-v2.yaml", tmp_path / "webmind.d" / "30-governance.yaml"
+    )
+    loaded = ConfigService(tmp_path / "webmind.yaml").load()
+    assert loaded.config.policy_model == 2
+    assert [st.id for st in loaded.config.security.policies] == [
+        "students-never-read-internal",
+        "reviewers-see-finished-work-only",
+        "revenue-for-finance-staff",
+    ]
+    assert loaded.origins["policy_model"] == "webmind.d/30-governance.yaml"
+    assert [f for f in loaded.findings if f.severity == "error"] == []

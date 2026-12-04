@@ -1,0 +1,46 @@
+# Policy model 2 example for the Lumen Valley demo.
+#
+# Install it as a configuration fragment (webmind.yaml itself stays untouched):
+#
+#   mkdir -p examples/basic-website/webmind.d
+#   webmind config plan  -c examples/basic-website/webmind.yaml --with examples/basic-website/governance-v2.yaml \
+#                        --target webmind.d/30-governance.yaml          # validate and preview
+#   webmind config apply -c examples/basic-website/webmind.yaml --with examples/basic-website/governance-v2.yaml \
+#                        --target webmind.d/30-governance.yaml --yes
+#   webmind migrate -c examples/basic-website/webmind.yaml               # schema 0003 (native ACL metadata)
+#   webmind policy simulate -c examples/basic-website/webmind.yaml --user sam --role student
+#
+# Roll back: delete webmind.d/30-governance.yaml (this returns to policy model 1; nothing else changes).
+# See docs/product/GOVERNANCE_MODEL.md for the semantics.
+
+policy_model: 2
+
+security:
+  policies:
+    - id: students-never-read-internal
+      effect: deny
+      description: Students never read internal pages, even if a rule is widened later
+      subjects: {roles: [student], exact: true}
+      resources: {sources: [website], paths: ["^internal/"]}
+
+    - id: reviewers-see-finished-work-only
+      effect: deny
+      description: Reviewers do not see planned or active projects
+      subjects: {roles: [reviewer], exact: true}
+      resources: {datasets: [projects]}
+      rows:
+        all:
+          - {column: status, op: in, value: [planned, active]}
+
+    - id: revenue-for-finance-staff
+      effect: allow
+      description: Finance staff read revenue (in addition to the field's own rule)
+      subjects: {roles: [employee], attributes: {department: finance}}
+      resources: {datasets: [monthly_metrics], columns: [revenue]}
+
+  # Optional: ask the host application too (it can only narrow access; failures deny).
+  # host_authorization:
+  #   url: https://app.example.org/internal/webmind/authorize
+  #   secret: ${HOST_AUTHZ_SECRET}
+  #   timeout_ms: 500
+  #   sources: [website]

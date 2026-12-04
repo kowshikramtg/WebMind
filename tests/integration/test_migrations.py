@@ -60,7 +60,13 @@ def snapshot(path: Path) -> dict[str, list]:
         )
         if r[0] in BASELINE_TABLES
     ]
-    snap = {t: con.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall() for t in tables}  # noqa: S608
+    cols = _baseline_columns()  # exactly the 0.1 columns: later migrations may add columns, never change these
+    snap = {
+        t: con.execute(
+            f'SELECT {", ".join(chr(34) + c + chr(34) for c in cols[t])} FROM "{t}" ORDER BY rowid'
+        ).fetchall()  # noqa: S608
+        for t in tables
+    }
     snap["__schema__"] = [
         row
         for row in con.execute(
@@ -68,6 +74,8 @@ def snapshot(path: Path) -> dict[str, list]:
         )
         if row[3] in BASELINE_TABLES or row[3].startswith("chunks_fts")
     ]
+    # Table DDL text changes when a later migration adds a column; table structure is compared by `structure()`.
+    snap["__schema__"] = [(t, n, None if t == "table" else sql, tbl) for t, n, sql, tbl in snap["__schema__"]]
     snap["__fts__"] = con.execute(
         "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'admission OR scholarship' ORDER BY chunk_id"
     ).fetchall()
@@ -75,12 +83,21 @@ def snapshot(path: Path) -> dict[str, list]:
     return snap
 
 
+def _baseline_columns() -> dict[str, list[str]]:
+    rev = m._script(None).get_revision(m.BASELINE_REVISION)
+    con_order = {}
+    for t, cols in rev.module.TABLES.items():
+        con_order[t] = cols
+    return con_order
+
+
 def structure(path: Path) -> dict[str, tuple]:
     """Column/index/foreign-key structure of the baseline tables (formatting-independent)."""
     con = sqlite3.connect(path)
     out = {}
     for t in sorted(BASELINE_TABLES):
-        cols = [tuple(r[1:6]) for r in con.execute(f'PRAGMA table_info("{t}")')]
+        frozen = set(_baseline_columns()[t])
+        cols = [tuple(r[1:6]) for r in con.execute(f'PRAGMA table_info("{t}")') if r[1] in frozen]
         idx = sorted(
             (r[1], r[2], tuple(c[2] for c in con.execute(f'PRAGMA index_info("{r[1]}")')))
             for r in con.execute(f'PRAGMA index_list("{t}")')
@@ -320,7 +337,7 @@ def test_upgrade_that_rebuilds_a_table_preserves_all_rows_and_dependents(tmp_pat
     db.dispose()
     assert report.adopted and report.applied[-1] == TEST_REV and report.backup is not None
     after = snapshot(path)
-    assert [row[:-1] for row in after["resources"]] == before["resources"]  # same rows, plus the new column
+    assert after["resources"] == before["resources"]  # same rows in every 0.1 column (added columns are extra)
     for table in BASELINE_TABLES - {"resources"}:
         assert after[table] == before[table], table  # chunks, versions, embeddings... all survive
     assert after["__fts__"] == before["__fts__"]
@@ -476,20 +493,26 @@ def _pg_managed(obj, name, type_, reflected, compare_to) -> bool:  # noqa: ANN00
 @pytest.mark.postgres
 @pg
 def test_postgres_0_1_database_is_adopted_with_its_data(pg_db):
-    # What 0.1's Database.create_schema() did on PostgreSQL: create_all + the keyword-index DDL, limited to the
-    # tables 0.1 had (frozen in 0001_baseline.TABLES). Later tables, such as sync_leases from 0002, must not exist.
+    # A WebMind 0.1 PostgreSQL schema, built from the frozen baseline migration (the 0.1 tables + keyword-index
+    # DDL, verified against a real 0.1 database), without its migration bookkeeping. Today's models are not used:
+    # later migrations change 0.1 tables (0003 adds resources.native_metadata) and add tables (0002 sync_leases).
+    from alembic import command
+
     rev = m._script(None).get_revision(m.BASELINE_REVISION)
     legacy_tables = rev.module.TABLES
-    for name, columns in legacy_tables.items():  # guard: today's model of every 0.1 table is still the 0.1 shape
-        assert sorted(c.name for c in Base.metadata.tables[name].columns) == sorted(columns), name
-    Base.metadata.create_all(pg_db.engine, tables=[Base.metadata.tables[name] for name in legacy_tables])
     with pg_db.engine.begin() as conn:
-        for stmt in rev.module.POSTGRES_FTS:
-            conn.execute(text(stmt))
+        command.upgrade(m._config(connection=conn), m.BASELINE_REVISION)
+        conn.execute(text("DROP TABLE alembic_version"))  # 0.1 had no migration history
     with pg_db.engine.connect() as conn:
-        present = set(inspect(conn).get_table_names())
+        insp = inspect(conn)
+        present = set(insp.get_table_names())
+        shapes = {t: sorted(c["name"] for c in insp.get_columns(t)) for t in legacy_tables}
+        has_tsv = "tsv" in shapes["chunks"]
     assert present == set(legacy_tables), present ^ set(legacy_tables)  # exactly the 0.1 tables
     assert "sync_leases" not in present and "alembic_version" not in present
+    assert has_tsv  # the 0.1 keyword-index column
+    for name, columns in legacy_tables.items():  # exactly the 0.1 columns (plus the tsv column on chunks)
+        assert [c for c in shapes[name] if c != "tsv"] == sorted(columns), name
     with pg_db.engine.begin() as conn:
         conn.execute(text("INSERT INTO tenants (id, name, created_at) VALUES ('default', 'default', now())"))
         conn.execute(

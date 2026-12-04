@@ -547,6 +547,118 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_json_or_text(data: Any, text: str, as_json: bool) -> None:
+    out = json.dumps(data, indent=2, default=str) if as_json else text
+    enc = sys.stdout.encoding or "utf-8"
+    print(out.encode(enc, errors="replace").decode(enc))
+
+
+def cmd_policy_show(args: argparse.Namespace) -> int:
+    """Roles (with inherited roles and capabilities), rules, statements and host authorization."""
+    from webmind.runtime import WebMindRuntime
+    from webmind.security.policy_tools import show
+
+    cfg = _load(args)
+    data = show(cfg, WebMindRuntime(cfg, llm=False, reranker=False))
+    _print_json_or_text(data, yaml.safe_dump(data, sort_keys=False), args.json)
+    return 0
+
+
+def cmd_policy_validate(args: argparse.Namespace) -> int:
+    """Validate the policy configuration before activating it. Exit 0 valid, 1 errors, 2 invalid file."""
+    from webmind.core.config_service import ConfigService
+
+    cfg = _load(args)  # schema and model rules (unknown references, cycles in model 2, ...) fail here
+    findings = ConfigService.check(cfg)
+    print(
+        f"policy model {cfg.policy_model}: {len(cfg.security.policies)} statement(s), {len(cfg.security.roles)} role(s)"
+    )
+    for f in findings:
+        print(f"  {f}")
+    errors = any(f.severity == "error" for f in findings)
+    print("policy invalid" if errors else "policy valid")
+    return 1 if errors else 0
+
+
+def cmd_policy_simulate(args: argparse.Namespace) -> int:
+    """Every document, dataset and field decision for one identity (the live functions, no host calls)."""
+    from webmind.core.errors import AuthenticationError
+    from webmind.security.explain import principal_from_args
+    from webmind.security.policy_tools import decisions
+
+    async def run() -> dict[str, tuple[bool, str]]:
+        rt = _runtime(args)
+        try:
+            await rt.initialize()
+            p = principal_from_args(
+                rt,
+                token=args.token,
+                anonymous=args.anonymous,
+                tenant=args.tenant,
+                user=args.user,
+                roles=args.role,
+                attributes=_attr_map(args.attr),
+            )
+            return decisions(rt, p)
+        finally:
+            await rt.close()
+
+    try:
+        result = asyncio.run(run())
+    except AuthenticationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    data = [{"target": k, "decision": "ALLOW" if v[0] else "DENY", "reason": v[1]} for k, v in result.items()]
+    text = "\n".join(f"{d['decision']:5}  {d['target']}  ({d['reason']})" for d in data)
+    _print_json_or_text(data, text, args.json)
+    return 0
+
+
+def cmd_policy_diff(args: argparse.Namespace) -> int:
+    """Decisions that would change: this configuration with another policy model, or another file.
+    Read-only. Exit 0 no differences, 1 differences found, 2 invalid input."""
+    from webmind.core.config import WebMindConfig
+    from webmind.core.config_service import ConfigService
+    from webmind.runtime import WebMindRuntime
+    from webmind.security.policy_tools import default_personas, diff, parse_personas
+
+    current = _load(args)
+    if args.against:
+        candidate = ConfigService(args.against).load().config
+    else:
+        candidate = WebMindConfig.model_validate(
+            {**current.model_dump(by_alias=True), "policy_model": args.policy_model, "base_dir": current.base_dir}
+        )
+    personas = (
+        parse_personas(yaml.safe_load(Path(args.personas).read_text(encoding="utf-8")))
+        if args.personas
+        else default_personas(current)
+    )
+    a = WebMindRuntime(current, llm=False, reranker=False)
+    b = WebMindRuntime(candidate, llm=False, reranker=False)
+    try:
+        rows = diff(a, b, personas)
+    finally:
+        a.db.dispose()
+        b.db.dispose()
+    data = [r.__dict__ for r in rows]
+    text = (
+        "no decision changes"
+        if not rows
+        else "\n".join(
+            (
+                f"{r.persona:24} {r.target}: {r.before_reason} -> {r.after_reason}"
+                if r.target.startswith("rows ")
+                else f"{r.persona:24} {r.target}: {'ALLOW' if r.before else 'DENY'} -> "
+                f"{'ALLOW' if r.after else 'DENY'}  ({r.after_reason})"
+            )
+            for r in rows
+        )
+    )
+    _print_json_or_text(data, text, args.json)
+    return 1 if rows else 0
+
+
 def cmd_connectors(args: argparse.Namespace) -> int:
     if args.action == "list":
         cfg = _load(args)
@@ -739,6 +851,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--json", action="store_true", help="machine-readable output")
     sp.set_defaults(func=cmd_policy_explain)
+
+    sp = with_config(policy_sub.add_parser("show", help="roles, inherited roles, rules, statements, host check"))
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_policy_show)
+
+    sp = with_config(policy_sub.add_parser("validate", help="validate the policy configuration before activation"))
+    sp.set_defaults(func=cmd_policy_validate)
+
+    sp = with_config(policy_sub.add_parser("simulate", help="every decision for one identity (no host calls)"))
+    who = sp.add_mutually_exclusive_group()
+    who.add_argument("--user")
+    who.add_argument("--anonymous", action="store_true")
+    who.add_argument("--token")
+    sp.add_argument("--tenant")
+    sp.add_argument("--role", action="append")
+    sp.add_argument("--attr", action="append", help="attribute key=value (repeatable)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_policy_simulate)
+
+    sp = with_config(policy_sub.add_parser("diff", help="decisions that change under another policy model or file"))
+    other = sp.add_mutually_exclusive_group(required=True)
+    other.add_argument("--policy-model", type=int, choices=[1, 2], help="this configuration with another model")
+    other.add_argument("--against", help="another configuration file")
+    sp.add_argument("--personas", help="YAML list of {name, user, roles, attributes, tenant} (default: one per role)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_policy_diff)
 
     sp = with_config(sub.add_parser("index", help="ingest sources (initial or full re-index)"))
     sp.add_argument("--source")

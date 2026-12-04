@@ -236,11 +236,178 @@ def _default_roles() -> dict[str, RoleConfig]:
     }
 
 
+# ---------------------------------------------------------------- policy model 2 (governance statements)
+
+_STATEMENT_ID = r"^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,63}$"
+_Scalar = str | int | float | bool
+
+
+class PolicyCondition(_Model):
+    """A structured condition on a verified principal attribute. Compares with a literal ``value`` or with a
+    resource ``label`` (documents). A missing attribute never satisfies any operator."""
+
+    attribute: str = Field(min_length=1, max_length=64)
+    op: Literal["eq", "in", "prefix", "exists"]
+    value: _Scalar | list[_Scalar] | None = None
+    label: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _check(self) -> PolicyCondition:
+        given = (self.value is not None) + (self.label is not None)
+        if self.op == "exists":
+            if given:
+                raise ValueError("condition op 'exists' takes no value or label")
+        elif given != 1:
+            raise ValueError(f"condition op '{self.op}' needs exactly one of value or label")
+        if self.op == "in" and self.value is not None and not isinstance(self.value, list):
+            raise ValueError("condition op 'in' needs a list value")
+        if self.op in ("eq", "prefix") and isinstance(self.value, list):
+            raise ValueError(f"condition op '{self.op}' needs a single value (use 'in' for lists)")
+        return self
+
+
+class RowPredicate(_Model):
+    """``column <op> (principal attribute | literal)``. A missing principal attribute matches no row."""
+
+    column: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+    op: Literal["eq", "in", "prefix"]
+    principal: str | None = Field(default=None, max_length=64)
+    value: _Scalar | list[_Scalar] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> RowPredicate:
+        if (self.principal is None) == (self.value is None):
+            raise ValueError("a row predicate needs exactly one of principal (attribute) or value")
+        if self.op == "in" and self.value is not None and not isinstance(self.value, list):
+            raise ValueError("row predicate op 'in' needs a list value")
+        return self
+
+
+class RowScope(_Model):
+    """Rows a statement covers: all of ``all`` and (when given) at least one of ``any``."""
+
+    any: list[RowPredicate] = Field(default_factory=list, max_length=20)
+    all: list[RowPredicate] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _check(self) -> RowScope:
+        if not self.any and not self.all:
+            raise ValueError("rows needs at least one predicate in any or all")
+        return self
+
+
+class PolicySubjects(_Model):
+    """Who a statement applies to: a listed user, or (roles AND attributes). Roles include every role that
+    inherits them unless ``exact``. Statements apply to signed-in users only unless ``anonymous: true``."""
+
+    roles: list[str] = Field(default_factory=list)
+    exact: bool = False
+    users: list[str] = Field(default_factory=list)
+    attributes: dict[str, str | list[str]] = Field(default_factory=dict)
+    anonymous: bool = False
+
+
+class PolicyResources(_Model):
+    """What a statement covers: documents (sources, path regexes, labels) or datasets (and columns)."""
+
+    sources: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
+    labels: dict[str, str | list[str]] = Field(default_factory=dict)
+    datasets: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+
+    @field_validator("paths")
+    @classmethod
+    def _regex(cls, v: list[str]) -> list[str]:
+        for pattern in v:
+            re.compile(pattern)
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> PolicyResources:
+        documents = bool(self.sources or self.paths or self.labels)
+        data = bool(self.datasets or self.columns)
+        if documents == data:
+            raise ValueError("resources must select documents (sources/paths/labels) or datasets (datasets/columns)")
+        if self.columns and not self.datasets:
+            raise ValueError("resources.columns needs resources.datasets")
+        return self
+
+    @property
+    def kind(self) -> str:
+        return "dataset" if self.datasets else "document"
+
+
+class PolicyExcept(_Model):
+    users: list[str] = Field(default_factory=list)
+    roles: list[str] = Field(default_factory=list)
+
+
+class PolicyStatement(_Model):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    id: str = Field(pattern=_STATEMENT_ID)
+    description: str = ""
+    effect: Literal["allow", "deny"]
+    subjects: PolicySubjects = Field(default_factory=PolicySubjects)
+    resources: PolicyResources
+    actions: list[str] = Field(default_factory=list, description="Capabilities covered; empty = every read action")
+    conditions: list[PolicyCondition] = Field(default_factory=list, max_length=20)
+    rows: RowScope | None = None
+    except_: PolicyExcept | None = Field(default=None, alias="except")
+    expires: date | None = None
+    reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _check(self) -> PolicyStatement:
+        if self.rows is not None and (self.resources.kind != "dataset" or self.resources.columns):
+            raise ValueError(f"statement '{self.id}': rows apply to dataset statements without columns")
+        if self.except_ is not None and self.effect != "deny":
+            raise ValueError(f"statement '{self.id}': except is only valid on deny statements")
+        if (self.subjects.users or self.expires) and not self.reason:
+            raise ValueError(f"statement '{self.id}': individual grants and expiring statements need a reason")
+        if self.resources.kind == "dataset" and any(c.label for c in self.conditions):
+            raise ValueError(f"statement '{self.id}': label conditions only apply to documents")
+        return self
+
+
+class HostAuthorizationConfig(_Model):
+    """Optional host-application authorization callback (policy model 2). It can only narrow access."""
+
+    url: str
+    secret: SecretStr
+    timeout_ms: int = Field(default=500, ge=50, le=10_000)
+    batch_size: int = Field(default=100, ge=1, le=1000)
+    sources: list[str] = Field(default_factory=list, description="Sources whose documents require the check")
+    datasets: list[str] = Field(default_factory=list, description="Datasets that require the check")
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        if not re.match(r"^https?://", v):
+            raise ValueError("host_authorization.url must start with http:// or https://")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> HostAuthorizationConfig:
+        if len(self.secret.get_secret_value()) < 32:
+            raise ValueError("host_authorization.secret must be at least 32 characters")
+        if not self.sources and not self.datasets:
+            raise ValueError("host_authorization needs at least one source or dataset to apply to")
+        return self
+
+
 class SecurityConfig(_Model):
     authentication: AuthenticationConfig = Field(default_factory=AuthenticationConfig)
     authorization: Literal["enabled"] = "enabled"
     read_only_default: bool = True
     roles: dict[str, RoleConfig] = Field(default_factory=_default_roles)
+    policies: list[PolicyStatement] = Field(
+        default_factory=list, description="Governance statements (policy_model: 2 only)"
+    )
+    host_authorization: HostAuthorizationConfig | None = Field(
+        default=None, description="Host-application authorization callback (policy_model: 2 only)"
+    )
 
     @field_validator("read_only_default")
     @classmethod
@@ -434,7 +601,7 @@ class TelemetryConfig(_Model):
 # Configuration contract. Version 1 is the 0.1 configuration schema; policy model 1 is the 0.1 access-rule
 # semantics. A key that is absent means 1; an explicit value must be a supported whole number.
 SUPPORTED_CONFIG_VERSIONS: tuple[int, ...] = (1,)
-SUPPORTED_POLICY_MODELS: tuple[int, ...] = (1,)
+SUPPORTED_POLICY_MODELS: tuple[int, ...] = (1, 2)
 _WHOLE_NUMBER = re.compile(r"\s*([0-9]+)\s*")
 
 
@@ -451,6 +618,35 @@ def _contract_number(key: str, value: Any) -> int:
     return value
 
 
+def _role_cycle(roles: dict[str, RoleConfig]) -> list[str] | None:
+    """A circular inheritance chain (``a -> b -> a``), or None."""
+    state: dict[str, int] = {}
+    stack: list[str] = []
+
+    def visit(r: str) -> list[str] | None:
+        state[r] = 1
+        stack.append(r)
+        for parent in roles[r].inherits:
+            if parent not in roles:
+                continue
+            if state.get(parent) == 1:
+                return [*stack[stack.index(parent) :], parent]
+            if parent not in state:
+                found = visit(parent)
+                if found:
+                    return found
+        stack.pop()
+        state[r] = 2
+        return None
+
+    for name in sorted(roles):
+        if name not in state:
+            found = visit(name)
+            if found:
+                return found
+    return None
+
+
 class WebMindConfig(_Model):
     version: int = Field(
         default=1,
@@ -458,7 +654,7 @@ class WebMindConfig(_Model):
     )
     policy_model: int = Field(
         default=1,
-        description="Access-policy semantics. Absent means 1, the only model implemented (policy model 2 is planned).",
+        description="Access-policy semantics: 1 (0.1 rules) or 2 (governance engine v2). Absent means 1.",
     )
     app: AppConfig = Field(default_factory=AppConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -500,12 +696,10 @@ class WebMindConfig(_Model):
         n = _contract_number("policy_model", value)
         if n not in SUPPORTED_POLICY_MODELS:
             supported = ", ".join(map(str, SUPPORTED_POLICY_MODELS))
-            why = (
-                "policy model 2 is planned but not implemented in this WebMind" if n > 1 else "policy models start at 1"
-            )
+            why = "this WebMind implements policy models 1 and 2" if n > 1 else "policy models start at 1"
             raise ValueError(
                 f"`policy_model: {n}` is not supported (supported: {supported}); {why}. "
-                "Remove the key or set `policy_model: 1`"
+                "Remove the key (model 1) or set `policy_model: 1` or `2`"
             )
         return n
 
@@ -522,7 +716,52 @@ class WebMindConfig(_Model):
         if self.app.environment == "production":
             if "*" in self.server.cors_origins:
                 raise ValueError("server.cors_origins must not contain '*' in production")
+        self._check_governance()
         return self
+
+    def _check_governance(self) -> None:
+        sec = self.security
+        if self.policy_model == 1:
+            # Never ignore v2 rules silently: ignoring a deny statement would widen access.
+            if sec.policies or sec.host_authorization is not None:
+                raise ValueError(
+                    "security.policies and security.host_authorization need `policy_model: 2`; with policy model 1 "
+                    "they would be ignored, so the configuration is rejected instead"
+                )
+            return
+        cycle = _role_cycle(sec.roles)
+        if cycle:
+            raise ValueError(f"policy model 2 rejects circular role inheritance: {' -> '.join(cycle)}")
+        ids = [st.id for st in sec.policies]
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        if dupes:
+            raise ValueError(f"security.policies ids must be unique: {', '.join(dupes)}")
+        source_ids = {s.id for s in self.sources}
+        datasets = {d.id: d for d in self.datasets}
+        for st in sec.policies:
+            for sid in st.resources.sources:
+                if sid not in source_ids:
+                    raise ValueError(f"statement '{st.id}' names unknown source '{sid}'")
+            for did in st.resources.datasets:
+                if did not in datasets:
+                    raise ValueError(f"statement '{st.id}' names unknown dataset '{did}'")
+                for col in st.resources.columns:
+                    if datasets[did].column(col) is None:
+                        raise ValueError(f"statement '{st.id}' names unknown column '{did}.{col}'")
+                if st.rows:
+                    for pred in [*st.rows.any, *st.rows.all]:
+                        if datasets[did].column(pred.column) is None:
+                            raise ValueError(
+                                f"statement '{st.id}' row predicate names unknown column '{did}.{pred.column}'"
+                            )
+        ha = sec.host_authorization
+        if ha is not None:
+            for sid in ha.sources:
+                if sid not in source_ids:
+                    raise ValueError(f"host_authorization names unknown source '{sid}'")
+            for did in ha.datasets:
+                if did not in datasets:
+                    raise ValueError(f"host_authorization names unknown dataset '{did}'")
 
     # -- helpers -------------------------------------------------------------
     def resolve_path(self, p: str) -> Path:

@@ -252,7 +252,8 @@ class SyncEngine:
                     links=list(r.links or []),
                 )
                 for uri, r in existing.items()
-                if r.status == "active" and not rebuild
+                # native IS NULL: indexed before native metadata existed; fetch once unconditionally to extract it
+                if r.status == "active" and not rebuild and r.native is not None
             }
             connector.prepare(previous)
 
@@ -468,6 +469,7 @@ class SyncEngine:
                 r.etag, r.last_modified, r.change_hint = result.etag, result.last_modified, result.change_hint
                 r.access = access  # current rule; never re-index just to change permissions
                 r.links = links
+                r.native = doc.native  # native ACL/labels can change without a text change
                 r.error = None
             return "unchanged"
 
@@ -546,6 +548,7 @@ class SyncEngine:
             r.last_changed_at = now
             r.last_indexed_at = now
             r.links = links
+            r.native = doc.native
             r.error = None
             items = [(c.id, tenant, r.id, v) for c, v in zip(new_chunks, vectors, strict=True)]
             resource_id = r.id

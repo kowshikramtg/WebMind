@@ -12,6 +12,9 @@ from sqlalchemy import select
 from webmind.core.config import WebMindConfig
 from webmind.core.types import Freshness, Principal, RetrievedChunk
 from webmind.providers.base import EmbeddingProvider, Reranker
+from webmind.security.governance import GovDecision, GovernanceEngine
+from webmind.security.governance import Step as GovStep
+from webmind.security.host_authz import HostAuthorizer, HostItem
 from webmind.security.policy import Decision, PolicyEngine
 from webmind.storage.database import Database
 from webmind.storage.models import Chunk, Resource
@@ -51,10 +54,15 @@ class Retriever:
         vectors: VectorStore,
         keyword: KeywordIndex,
         reranker: Reranker | None = None,
+        *,
+        governance: GovernanceEngine | None = None,
+        host: HostAuthorizer | None = None,
     ) -> None:
         self.cfg = cfg
         self.db = db
         self.policy = policy
+        self.governance = governance  # set when policy_model: 2
+        self.host = host  # optional host authorization callback (policy model 2)
         self.embedder = embedder
         self.vectors = vectors
         self.keyword = keyword
@@ -73,6 +81,8 @@ class Retriever:
         sources = self.configured_source_ids(principal.tenant_id)
         if not sources:
             return []
+        if self.governance is not None:
+            return self._accessible_v2(principal, sources)
         with self.db.engine.connect() as conn:
             rows = conn.execute(
                 select(Resource.id, Resource.access).where(
@@ -89,12 +99,98 @@ class Retriever:
             )
         ]
 
+    def _accessible_v2(self, principal: Principal, sources: set[str]) -> list[str]:
+        """Policy model 2: rules and statements evaluated against the current configuration (the stored
+        snapshot is not consulted), then the host callback for sources that require it."""
+        with self.db.engine.connect() as conn:
+            rows = conn.execute(
+                select(Resource.id, Resource.connector_id, Resource.uri, Resource.public_url, Resource.native).where(
+                    Resource.tenant_id == principal.tenant_id,
+                    Resource.status == "active",
+                    Resource.connector_id.in_(sources),
+                )
+            ).all()
+        allowed: list[tuple[str, str, str]] = []
+        for rid, source_id, uri, public_url, native in rows:
+            decision = self.resource_decision(
+                principal,
+                tenant_id=principal.tenant_id,
+                source_id=source_id,
+                status="active",
+                access=None,
+                uri=uri,
+                public_url=public_url,
+                native=native,
+            )
+            if decision:
+                allowed.append((rid, source_id, uri))
+        return self._host_filter(principal, allowed, "documents:read")
+
+    def _host_filter(self, principal: Principal, items: list[tuple[str, str, str]], action: str) -> list[str]:
+        if self.host is None:
+            return [rid for rid, _, _ in items]
+        checked = [(rid, src, uri) for rid, src, uri in items if self.host.applies_to_source(src)]
+        free = [rid for rid, src, _ in items if not self.host.applies_to_source(src)]
+        if not checked:
+            return free
+        result = self.host.check(principal, [HostItem("document", uri, src) for _, src, uri in checked], action)
+        return free + [rid for (rid, _, _), ok in zip(checked, result.decisions, strict=True) if ok]
+
     def resource_decision(
-        self, principal: Principal, *, tenant_id: str, source_id: str | None, status: str, access: Any
-    ) -> Decision:
+        self,
+        principal: Principal,
+        *,
+        tenant_id: str,
+        source_id: str | None,
+        status: str,
+        access: Any,
+        uri: str | None = None,
+        public_url: str | None = None,
+        native: Any = None,
+        action: str = "documents:read",
+        host: bool = False,
+    ) -> Decision | GovDecision:
         """The per-resource decision behind every retrieval path (search, chat, navigation, listing, direct
         reads) and ``webmind policy explain``. ``source_id=None`` means the caller already restricted the
-        candidates to configured sources (the SQL pre-filter in ``accessible_resource_ids``)."""
+        candidates to configured sources (the SQL pre-filter in ``accessible_resource_ids``).
+
+        Policy model 1 evaluates the rule stored at indexing (``access``). Policy model 2 evaluates the
+        current configuration for ``uri``/``public_url`` plus statements and native ACL; with ``host=True``
+        it also asks the host callback (single-resource paths; listings batch it in ``_host_filter``)."""
+        if self.governance is not None:
+            source = next(
+                (s for s in self.cfg.sources if s.id == source_id and self.cfg.tenant_of(s) == tenant_id), None
+            )
+            decision = self.governance.document(
+                principal,
+                tenant_id=tenant_id,
+                source=source,
+                uri=uri or "",
+                public_url=public_url,
+                status=status,
+                native=native,
+                action=action,
+            )
+            if (
+                decision
+                and host
+                and self.host is not None
+                and source is not None
+                and self.host.applies_to_source(source.id)
+            ):
+                result = self.host.check(principal, [HostItem("document", uri or "", source.id)], action)
+                ok = result.decisions[0] if result.decisions else False
+                decision.steps.append(
+                    GovStep("host authorization", ok, "host allowed it" if ok else f"host denied it ({result.outcome})")
+                )
+                if not ok:
+                    decision.allowed = False
+                    decision.reason = (
+                        "the host application denied it"
+                        if result.outcome == "ok"
+                        else f"host authorization failed ({result.outcome}); denied (fail closed)"
+                    )
+            return decision
         if tenant_id != principal.tenant_id:
             return Decision(False, "tenant mismatch")
         if status != "active":

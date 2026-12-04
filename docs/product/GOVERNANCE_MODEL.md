@@ -1,6 +1,25 @@
 # WebMind: Governance Model
 
-Status: design · 2026-12-02 · Code baseline `ec1e3f3` (`security/policy.py`, `core/config.py`, `ingestion/sync.py`, `intelligence/analytics.py`)
+Status: design 2026-12-02 · **policy model 2 implemented 2026-12-04 (G2)**. The implementation notes below
+state where the implementation differs from the original design in §2–§9.
+
+## 0. Implementation (G2, 2026-12-04)
+
+| Topic | As implemented |
+| --- | --- |
+| Enabling | Top-level `policy_model: 2`. Model 1 rejects v2-only keys (`security.policies`, `security.host_authorization`) instead of ignoring them |
+| Where statements live | `security.policies` (a list), split across `webmind.d/` fragments or `!include` files if wanted. Per-tenant `tenants.<id>.*` blocks are G3 |
+| Evaluator | `security/governance.py`. One evaluator per model: model 1 keeps `PolicyEngine.can_access`; model 2 reuses it with the principal's role closure for rules, then adds statements, native ACL and the host callback |
+| Precedence | Tenant → resource state/configured source → capability (callers) → rule (current config, inherited roles) and statements: a matching **deny** denies; otherwise a rule **or** allow is required; default deny → native ACL → host callback. Order-independent |
+| Inheritance | Applies to rules and statement subjects (`exact: true` opts out). **Exemptions stay exact** (`unless_roles` and a deny's `except.roles`): inheriting an exempt role (reviewer → employee) must not lift a row restriction. This deliberately differs from §2, and is covered by a regression test |
+| Conditions | `attribute` + `eq` / `in` / `prefix` / `exists`, against a literal `value` or a document `label`. No expressions; a missing attribute never matches |
+| Rows | Union of allow scopes (an allow without `rows`, including the dataset rule, admits every row) minus deny scopes; existing `row_filters`/`date_window` still apply. Missing attribute: an allow scope admits nothing; a deny scope removes everything |
+| Fields | A field is protected if it has an `access` rule or an `allow` statement names it; a matching deny always hides it; every query part (select, filter, group, aggregate, order, date range) uses the same check |
+| Query time | Document rules are re-derived from the current configuration on every request; the stored snapshot is not read. Configuration changes apply on restart (there is no hot reload until C1b), with no re-index |
+| Native ACL | `<meta name="webmind:acl:users|groups">` and `webmind:label:*` in HTML, stored in `resources.native_metadata` (migration `0003`). Narrowing only. Groups come from the principal's `groups` attribute |
+| Host callback | `security.host_authorization`, per source/dataset (instead of `when.external` per statement). It is only asked about resources policy already allowed; batched, HMAC-signed, bounded timeout, positional answers; any failure denies; not cached; audited as `host_authz` |
+| Management | `webmind policy explain | show | validate | simulate | diff` (CLI). The `/v1/admin/policy/*` API and `personas.yaml` conventions remain G4 |
+| Not implemented | Per-tenant roles/policies (G3), claim mapping/JWKS (G1), `who`/lint as an API (G4), `between` row predicates, statement-level `when.external` |
 
 ## 1. Today's model (facts) and the gaps that matter
 

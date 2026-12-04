@@ -75,6 +75,19 @@ webmind policy explain --token "$JWT" --resource about.html     # verify a real 
 - **Fail-closed identity.** Missing claims are never filled in: roles without a user id are refused, unknown roles grant nothing, and a missing attribute never matches.
 - **Tenant isolation.** Lookups are confined to the principal's tenant. A document or dataset of another tenant is reported exactly like one that does not exist, and none of its rules, URLs or titles appear in the output.
 
+## Policy model 2: managing and checking policies
+
+```bash
+webmind policy show                     # roles (inherited roles, capabilities), rules, statements, host check
+webmind policy validate                 # schema + semantic checks before activation (exit 1 on errors)
+webmind policy simulate --user tom --role intern --attr department=engineering   # every decision for one identity
+webmind policy diff --policy-model 2 --personas personas.yaml   # what switching this file to model 2 changes
+webmind policy diff --against candidate.yaml                    # what another file changes
+```
+
+- **`explain`:** shows every rule, statement, native ACL and host callback step that produced the decision, with the precise denial reason.
+- **`simulate` and `diff`:** use the same live functions. `diff` compares documents, datasets, fields **and row scopes**, and is read-only: it never calls the host callback and never writes. A personas file is a YAML list of `{name, user, roles, attributes, tenant}` (`anonymous: true` for visitors). Without one, `diff` uses one persona per role, which cannot exercise attribute rules.
+
 ## Known limitations (0.1.0)
 
 - Rate limiting is in-memory and per process.

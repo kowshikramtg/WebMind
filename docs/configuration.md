@@ -209,3 +209,53 @@ Capabilities: `chat`, `search`, `navigate`, `documents:read`, `records:read`, `a
 `export`, `reports`, `sync:status`. HS* secrets must be ≥ 32 characters; mixing HS* and
 RS*/ES* algorithms is rejected; RS*/ES* need `public_key` (PEM or file path, requires the
 `rsa` extra).
+
+### Policy model 2 (governance engine v2)
+
+Enabled only with a top-level `policy_model: 2`. Under model 1 (the default) the keys below are a
+**validation error**, never silently ignored. Ignoring a `deny` would widen access. See
+[the governance model](product/GOVERNANCE_MODEL.md) for full semantics.
+
+```yaml
+policy_model: 2
+security:
+  roles:                         # as before; circular inheritance is rejected in model 2
+    intern: { inherits: [employee] }
+  policies:
+    - id: no-handbook-for-interns          # unique; shown in explanations and the audit trail
+      effect: deny                         # allow | deny (deny always wins; order is irrelevant)
+      description: Interns do not read the staff handbook
+      subjects: { roles: [intern], exact: true }   # roles include inheritors unless exact
+                                           # also: users: [...], attributes: {department: [..]}, anonymous: true
+      resources: { sources: [website], paths: ["^internal/"] }  # documents: sources/paths/labels
+      except: { users: [ivy] }             # deny only; except.roles match assigned roles only (no inheritance)
+    - id: own-department-projects
+      effect: allow
+      subjects: { roles: [employee] }
+      conditions:                          # all must hold; a missing attribute never matches
+        - { attribute: clearance, op: eq, value: high }       # ops: eq, in, prefix, exists; or label: <key>
+      resources: { datasets: [projects] }  # datasets: datasets/columns
+      rows:                                # optional row scope (datasets): all of `all`, one of `any`
+        all: [ { column: department, op: eq, principal: department } ]
+      expires: 2027-03-31                  # optional; users/expires require a reason
+      reason: Temporary access for the Q1 audit
+  host_authorization:                      # optional; can only narrow; every failure denies
+    url: https://app.example.org/internal/webmind/authorize
+    secret: ${HOST_AUTHZ_SECRET}           # >= 32 characters; signs every request (HMAC-SHA256)
+    timeout_ms: 500
+    batch_size: 100
+    sources: [website]                     # documents of these sources need the host's agreement
+    datasets: [projects]                   # and these datasets
+```
+
+**Model 2 versus model 1:**
+- **Rules are read at request time.** Source, path-rule, dataset and field `access` rules are read from the *current* configuration on every request, not from the snapshot stored at indexing.
+- **Inherited roles count in rules.** A role inheriting `employee` satisfies `roles: [employee]`.
+- **Exemptions stay exact.** `unless_roles` exemptions from row filters and date windows still match assigned roles only, so inheriting an exempt role never lifts a restriction.
+- **Statements add to the rules.**
+  - A `deny` that applies denies.
+  - Otherwise access needs a rule or an `allow`.
+  - A field named by an `allow` statement becomes protected.
+  - Row scopes form a union of allows (an allow without `rows` admits every row) minus every deny's rows. Existing `row_filters` and `date_window` still apply on top.
+- **Native host ACLs.** Documents may declare `<meta name="webmind:acl:users|groups">`. The principal must then be listed (by user id, or by its `groups` attribute). `<meta name="webmind:label:KEY">` labels feed `resources.labels` and `label` conditions. Labels are as trustworthy as whoever can publish to the source; `webmind policy validate` warns about `allow` statements that depend on them.
+- **`actions`** limit document and dataset-level statements to those capabilities. Field and row scopes apply to every action.

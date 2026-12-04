@@ -36,3 +36,14 @@ Query spec examples:
 {"kind": "aggregate", "query": {"dataset": "monthly_metrics", "metrics": [{"fn": "sum", "column": "revenue"}],
   "group_by": ["department"], "time_bucket": "month"}}
 ```
+
+## Authorization under policy model 2
+
+The endpoints and response shapes are the same under both policy models. With `policy_model: 2`, every document
+(`/v1/search`, `/v1/chat`, `/v1/chat/stream`, `/v1/resources`, citations and previews) and every dataset, field and
+row decision (`/v1/analytics/query`, `/v1/exports`) is made by the governance engine v2 at request time: rules from
+the current configuration with inherited roles, `security.policies` statements, native document ACLs, and the
+optional host authorization callback (see [configuration](configuration.md#policy-model-2-governance-engine-v2) and
+[the integration contract](product/INTEGRATION_CONTRACT.md)). Denials keep their status codes: `404` for documents
+(their existence is never revealed), `403` for datasets and fields. Host-callback outcomes are audited as `host_authz`
+events (`GET /v1/admin/audit`).

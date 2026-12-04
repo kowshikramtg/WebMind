@@ -266,6 +266,21 @@ gap let content of a source moved to another tenant stay visible in the old tena
 
 **Remediation (P2, with G3 per-tenant governance):** resolve datasets within the caller's tenant only (`DatasetRegistry.get(principal, id)`), and answer the same "unknown dataset" in both cases.
 
+### Policy model 2 (G2, 2026-12-04): security properties and decisions
+
+- **Fail-closed:**
+  - Default deny; deny overrides allow.
+  - A missing attribute never satisfies a subject, condition or allow row scope. It removes every row in a deny scope.
+  - Every host-callback failure (timeout, transport error, non-200, invalid JSON, wrong `request_id`, missing/extra/non-boolean answers) denies the checked resources.
+- **The host can only narrow:** it is never asked about resources WebMind denied, and a `true` cannot override a WebMind denial (tested with a host that answers yes to everything).
+- **Query time:** model 2 does not read the stored ACL snapshot (tested by overwriting it). This removes the class of stale-snapshot defects behind S12.
+- **No silent widening:**
+  - Model 1 rejects v2-only keys instead of ignoring them.
+  - `unless_roles` exemptions stay exact-role. During G2 an inherited exemption was found to lift the demo reviewer's date window, so it was rejected and covered by a regression test.
+  - Inheritance widening of *rules* is intentional and is reported by `webmind policy diff --policy-model 2`.
+- **Labels (new, Low):** `webmind:label:*` metadata is set by whoever can publish to a source. `allow` statements that depend on labels are only as trustworthy as those authors; `policy validate` warns. Native ACLs can only narrow, so they carry no such risk.
+- **No caching:** neither the host callback nor policy decisions are cached between requests, so revocations apply to the next request (configuration changes after a restart).
+
 ## 4. Areas checked with no finding
 
 - **SQL injection** through analytics filters, columns, group-by and order-by: no injection path found (all identifiers allow-listed, values bound).

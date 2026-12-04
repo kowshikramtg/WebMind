@@ -70,6 +70,8 @@ class ParsedDocument(BaseModel):
     canonical_url: str | None = None
     noindex: bool = False
     content_type: str = "text/plain"
+    # Native host metadata declared by the document itself (HTML <meta name="webmind:acl:*|webmind:label:*">).
+    native: dict[str, Any] = Field(default_factory=dict)
 
     @property
     def text(self) -> str:
