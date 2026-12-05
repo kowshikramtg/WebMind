@@ -23,6 +23,13 @@ items are designed here and scheduled in [IMPLEMENTATION_ROADMAP](IMPLEMENTATION
 
 The host never sends WebMind its users or its database. Per request, it presents **one verified identity**.
 
+> **Implemented (G1, 2026-12-05): tenant identity providers.**
+> - **Providers:** each tenant may declare its own providers (`security.tenants.<id>.identity.providers`: issuer, audiences, algorithm allowlist, JWKS URL or file, and a claim mapping with JSON-pointer claim paths and `role_map`).
+> - **Verification:** a provider token goes to `Authorization: Bearer` exactly like a shared-key token. WebMind verifies it with that provider's keys only, binds it to that provider's tenant, and keeps only mapped claims.
+> - **SDK:** use `WebMind.verify_token(token)`.
+>
+> See [the identity guide](../security/IDENTITY.md). OIDC discovery, `issuer→tenant` lists spanning several tenants, and hierarchical attribute normalisation are not implemented.
+
 | Mode | Host responsibility | WebMind responsibility |
 | --- | --- | --- |
 | Anonymous | Nothing | Principal with `anonymous_roles` (exists) |

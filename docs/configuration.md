@@ -201,6 +201,7 @@ security:
     jwt: { algorithms: [HS256], secret: ..., issuer: ..., audience: ...,
            max_token_lifetime_seconds: 3600, leeway_seconds: 30,
            user_id_claim: sub, roles_claim: roles, tenant_claim: tenant, attributes_claim: attributes }
+      # jwt.enabled: false switches the shared-key path off (tenant identity providers only, see below)
   roles:
     <name>: { capabilities: [...], inherits: [...] }
 ```
@@ -316,4 +317,76 @@ No migration and no re-index are needed; the schema is unchanged.
 **Rolling back:** restore the previous `security.policies` and remove `security.tenants`, then restart. Rolling back to policy model 1 also needs `policy_model: 1`.
 
 `examples/basic-website/governance-tenants.yaml` is a complete fragment.
+
+### Tenant identity providers (G1)
+
+Each tenant can trust its own identity providers. WebMind verifies their tokens with the provider's JWKS keys and
+maps only the claims you list into the canonical principal. It stays the authorization authority: a provider supplies
+roles and attributes, and the tenant's rules and statements decide. This needs policy model 2 with tenant governance
+(`security.tenants`), `authentication.mode: host_application`, and the `rsa` extra (`pip install 'webmind[rsa]'`).
+Architecture, claim rules, rotation and migration are in [the identity guide](security/IDENTITY.md).
+
+```yaml
+security:
+  authentication:
+    mode: host_application
+    jwt: { enabled: true, algorithms: [HS256], secret: ${WEBMIND_JWT_SECRET} }  # shared key; enabled: false removes it
+  tenants:
+    lumen:
+      identity:
+        allow_shared_secret: true            # migration window: also accept shared-key tokens for this tenant
+        providers:
+          - id: lumen-entra                  # unique across all tenants
+            issuer: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0   # exact `iss`
+            audiences: [api://webmind-lumen] # accepted `aud`; (issuer, audience) pairs are unique across providers
+            algorithms: [RS256]              # explicit allowlist: RS256/384/512, PS256/384/512, ES256/384/512
+            jwks_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/discovery/v2.0/keys
+            # jwks_file: keys/lumen.json     # or pinned keys from a file (exactly one of the two)
+            # jwks_hosts: [keys.example.org] # extra hosts jwks_url may use besides the issuer's host
+            jwks_cache_seconds: 900          # 60..86400; expired keys are refetched before use, never reused
+            jwks_refresh_min_seconds: 60     # unknown `kid` refetches at most this often
+            jwks_timeout_ms: 2000
+            require_kid: true
+            leeway_seconds: 30               # clock skew for exp/nbf/iat
+            max_token_lifetime_seconds: 3600
+            claims:
+              subject: oid                   # claim name, or a JSON pointer such as /realm_access/roles
+              roles: roles
+              role_map: { Lumen.Staff: employee, Lumen.Manager: manager }   # only these become roles
+              email: preferred_username      # informational
+              name: name                     # informational
+              attributes: { department: extension_department }            # the only trusted ABAC attributes
+    partner:
+      roles: { employee: { capabilities: [search, documents:read] } }
+      identity:
+        providers:
+          - id: partner-keycloak
+            issuer: https://sso.partner.example/realms/partner
+            audiences: [webmind]
+            algorithms: [RS256, ES256]
+            jwks_url: https://sso.partner.example/realms/partner/protocol/openid-connect/certs
+            claims:
+              subject: sub
+              tenant: org                    # optional cross-check: must equal "partner"
+              roles: /realm_access/roles
+              role_map: { partner-staff: employee }
+              groups: groups                 # becomes the `groups` attribute (conditions, native ACL)
+              attributes: { department: /attributes/department }
+              required: [tenant, roles]      # mapped claims that must be present
+```
+
+**Rules:**
+- **Tenant binding:** a token's tenant is the tenant that declares the provider matched by its issuer and audience. A mapped tenant claim can only confirm it.
+- **No fallback:** tokens of a provider's issuer are never checked with another provider's keys or the shared key.
+- **Unmapped claims are ignored.** Malformed mapped claims, duplicate claim names and nested attribute values reject the token.
+- **Shared-key tokens:** tenants with providers accept them only with `allow_shared_secret: true`. Tenants without providers keep the 0.1 shared-key behaviour.
+- **Rejected at load:**
+  - http JWKS outside loopback, and any http JWKS in production;
+  - private, link-local or reserved JWKS addresses, and JWKS hosts other than the issuer's (unless listed);
+  - HS*/`none` algorithms;
+  - an `(issuer, audience)` pair used by two providers;
+  - a shared-key issuer equal to a provider issuer;
+  - `role_map` targets outside the tenant's roles, and providers when `mode` is not `host_application`.
+- **Commands:** `webmind auth validate [--tenant] [--fetch]`, `webmind auth verify --token-file FILE|-`, `webmind doctor`.
+
 

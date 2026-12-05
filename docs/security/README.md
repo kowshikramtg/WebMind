@@ -93,6 +93,18 @@ webmind policy diff --against candidate.yaml --tenant acme      # only this tena
 - **`explain`:** shows every rule, statement, native ACL and host callback step that produced the decision, with the precise denial reason.
 - **`simulate` and `diff`:** use the same live functions. `diff` compares documents, datasets, fields **and row scopes**, and is read-only: it never calls the host callback and never writes. A personas file is a YAML list of `{name, user, roles, attributes, tenant}` (`anonymous: true` for visitors). Without one, `diff` uses one persona per role, which cannot exercise attribute rules.
 
+## Identity providers (G1)
+
+Each tenant can trust its own identity providers (JWKS, issuer/audience binding, algorithm allowlist, claim mapping).
+Tokens are verified with that provider's keys only, and the tenant is bound by configuration. Provider failures
+reject the token; there is never a fallback to the shared key. See [IDENTITY.md](IDENTITY.md).
+
+```bash
+webmind auth validate --fetch                    # providers per tenant, claim mappings, keys (no secrets printed)
+webmind auth verify --token-file token.txt       # the canonical principal a token produces, or why it is rejected
+webmind policy explain --token "$(cat token.txt)" --resource handbook.html   # what that principal may do
+```
+
 ## Known limitations (0.1.0)
 
 - Rate limiting is in-memory and per process.

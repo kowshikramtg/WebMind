@@ -57,7 +57,7 @@ all = [
   "webmind[pdf,docx,xlsx,reports,postgres,mysql,rsa,numpy,anthropic]",
 ]
 dev = [
-  "webmind[pdf,xlsx,reports,numpy]",
+  "webmind[pdf,xlsx,reports,numpy,rsa]",  # rsa: JWKS identity-provider tests verify real signatures
   "pytest>=8.0",
   "pytest-asyncio>=0.23",
   "ruff>=0.5",

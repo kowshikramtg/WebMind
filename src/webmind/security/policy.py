@@ -91,7 +91,10 @@ class PolicyEngine:
         roles: Iterable[str],
         attributes: Mapping[str, Any] | None = None,
         authenticated: bool,
+        identity: Mapping[str, str | None] | None = None,
     ) -> Principal:
+        """The one constructor of principals. ``identity`` carries informational canonical fields
+        (``identity_provider``, ``issuer``, ``email``, ``display_name``); they never influence authorization."""
         role_set = frozenset(str(r) for r in roles)
         return Principal(
             tenant_id=tenant_id,
@@ -100,6 +103,7 @@ class PolicyEngine:
             attributes=dict(attributes or {}),
             authenticated=authenticated,
             capabilities=self.capabilities_for(role_set, tenant_id),  # the principal's own tenant's roles
+            **dict(identity or {}),
         )
 
     def require_capability(self, principal: Principal, capability: str) -> None:

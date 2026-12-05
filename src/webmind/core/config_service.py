@@ -402,6 +402,7 @@ class ConfigService:
                     out.append(Finding("warning", f"{path}.roles", f"unknown role '{name}' (it can never match)"))
 
         out.extend(ConfigService._check_governance(cfg, set(cfg.security.roles)))
+        out.extend(ConfigService._check_identity(cfg))
         for s in cfg.sources:
             roles = ns(s)
             rule(f"sources[{s.id}].access", s.access, roles)
@@ -484,6 +485,110 @@ class ConfigService:
         if ha is not None and ha.url.startswith("http://") and cfg.app.environment == "production":
             out.append(Finding("warning", "security.host_authorization.url", "plain http in production"))
         return out
+
+    @staticmethod
+    def _check_identity(cfg: WebMindConfig) -> list[Finding]:
+        """Identity-provider findings the schema does not reject (G1)."""
+        out: list[Finding] = []
+        sec = cfg.security
+        auth = sec.authentication
+        idps = cfg.identity_providers()
+        if not idps:
+            return out
+        for tenant, idp in idps:
+            path = f"security.tenants.{tenant}.identity.providers[{idp.id}]"
+            if idp.jwks_file is not None:
+                f = Path(idp.jwks_file)
+                if not f.is_absolute():
+                    f = Path(cfg.base_dir) / f
+                if not f.is_file():
+                    out.append(Finding("error", path, f"jwks_file '{idp.jwks_file}' does not exist"))
+            if idp.uses_http:
+                out.append(Finding("warning", path, "plain-http jwks_url (loopback development only)"))
+            if idp.claims.roles is not None and idp.claims.role_map is None:
+                out.append(
+                    Finding(
+                        "warning",
+                        path,
+                        f"claim '{idp.claims.roles}' values are used as role names directly; a role_map limits the "
+                        "provider to the roles you choose",
+                    )
+                )
+        for t, block in sorted(sec.tenants.items()):
+            ident = block.identity
+            if ident is None or not ident.providers:
+                continue
+            path = f"security.tenants.{t}.identity"
+            if ident.allow_shared_secret:
+                if auth.jwt.enabled:
+                    out.append(
+                        Finding(
+                            "warning",
+                            path,
+                            "allow_shared_secret: true also accepts shared-key tokens for this tenant (migration only)",
+                        )
+                    )
+                else:
+                    out.append(Finding("warning", path, "allow_shared_secret has no effect: jwt.enabled is false"))
+            # ABAC attributes this tenant's governance reads must come from its providers' claim mappings.
+            if not (auth.jwt.enabled and ident.allow_shared_secret):
+                for name in sorted(ConfigService._attributes_used(cfg, t)):
+                    missing = [
+                        idp.id
+                        for idp in ident.providers
+                        if name not in idp.claims.attributes
+                        and not (name == "groups" and idp.claims.groups is not None)
+                    ]
+                    if missing:
+                        out.append(
+                            Finding(
+                                "warning",
+                                path,
+                                f"attribute '{name}' is used by this tenant's rules or statements but provider(s) "
+                                f"{', '.join(missing)} do not map it (it is always missing for their users)",
+                            )
+                        )
+        denied = {
+            t
+            for t, b in sec.tenants.items()
+            if b.identity and b.identity.providers and not b.identity.allow_shared_secret
+        }
+        if auth.jwt.enabled and denied >= cfg.known_tenants():
+            out.append(
+                Finding(
+                    "warning",
+                    "security.authentication.jwt",
+                    "every tenant uses identity providers only; set jwt.enabled: false to remove the shared key",
+                )
+            )
+        return out
+
+    @staticmethod
+    def _attributes_used(cfg: WebMindConfig, tenant: str) -> set[str]:
+        names: set[str] = set()
+        for s in cfg.sources:
+            if cfg.tenant_of(s) == tenant:
+                names |= set(s.access.attributes)
+                for pr in s.path_rules:
+                    names |= set(pr.access.attributes)
+        for d in cfg.datasets:
+            if cfg.tenant_of(d) != tenant:
+                continue
+            names |= set(d.access.attributes)
+            for c in d.columns:
+                if c.access is not None:
+                    names |= set(c.access.attributes)
+            names |= {rf.equals_attribute for rf in d.row_filters}
+            if d.date_window is not None:
+                names |= {a for a in (d.date_window.from_attribute, d.date_window.to_attribute) if a}
+        block = cfg.security.tenants.get(tenant)
+        statements = [*(block.policies if block else []), *cfg.security.policies]
+        for st in statements:
+            names |= set(st.subjects.attributes)
+            names |= {c.attribute for c in st.conditions}
+            if st.rows is not None:
+                names |= {p.principal for p in [*st.rows.all, *st.rows.any] if p.principal}
+        return names
 
     @staticmethod
     def _check_tenants(cfg: WebMindConfig) -> list[Finding]:

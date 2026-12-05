@@ -247,6 +247,9 @@ def create_app(
             "roles": sorted(p.roles),
             "tenant_id": p.tenant_id,
             "capabilities": sorted(p.capabilities),
+            "identity_provider": p.identity_provider,
+            "email": p.email,
+            "display_name": p.display_name,
         }
 
     # -- chat -----------------------------------------------------------------------

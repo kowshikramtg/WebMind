@@ -209,3 +209,42 @@ async def test_tenant_governance_on_postgresql(demo_dir, pg_schema):
             await rt.datasets.query_records(gus, RecordQuery(dataset="globex_projects", columns=["budget"]))
     finally:
         await rt.close()
+
+
+async def test_identity_providers_on_postgresql(demo_dir, pg_schema):
+    """G1 with a PostgreSQL metadata database: provider tokens of two tenants verified with real keys; the
+    resulting principals get exactly their tenant's documents; no schema revision is added."""
+    pytest.importorskip("cryptography")
+    import httpx
+    from tests.security.test_identity_federation import (
+        GLOBEX_KEY,
+        LUMEN_KEY,
+        Jwks,
+        fed_dict,
+        globex_claims,
+        lumen_claims,
+    )
+    from tests.security.test_tenant_governance import _visible
+
+    data = fed_dict(demo_dir)
+    data["database"] = {"url": _url_with_schema(pg_schema)}
+    rt = WebMindRuntime(config_from_dict(data, base_dir=demo_dir), llm=False, reranker=False)
+    jwks = Jwks()
+    for _, _, keys in rt.identity.providers.values():
+        keys._transport = httpx.MockTransport(jwks)
+    await rt.initialize()
+    try:
+        await rt.sync()
+        with rt.db.engine.connect() as conn:
+            assert (
+                conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+                == "0003_resource_native_metadata"
+            )
+        d = rt.identity.verify(LUMEN_KEY.sign(lumen_claims(roles=["admin"])))
+        g = rt.identity.verify(GLOBEX_KEY.sign(globex_claims(roles=["gx-editor"])))
+        assert (d.tenant_id, g.tenant_id) == ("default", "globex")
+        dv, gv = _visible(rt, d), _visible(rt, g)
+        assert dv and gv and not any(v.startswith("globex_docs:") for v in dv)
+        assert all(v.startswith("globex_docs:") for v in gv)
+    finally:
+        await rt.close()

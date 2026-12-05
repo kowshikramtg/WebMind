@@ -7,11 +7,13 @@ need to be written into the YAML file itself.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
@@ -192,6 +194,11 @@ class RoleConfig(_Model):
 
 
 class JWTConfig(_Model):
+    enabled: bool = Field(
+        default=True,
+        description="The shared-key token path (secret or public_key). Set false once every tenant uses its own "
+        "identity providers (security.tenants.<id>.identity).",
+    )
     algorithms: list[Literal["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256"]] = Field(
         default_factory=lambda: ["HS256"]
     )
@@ -215,7 +222,7 @@ class AuthenticationConfig(_Model):
 
     @model_validator(mode="after")
     def _check(self) -> AuthenticationConfig:
-        if self.mode == "host_application":
+        if self.mode == "host_application" and self.jwt.enabled:
             hs = any(a.startswith("HS") for a in self.jwt.algorithms)
             asym = any(not a.startswith("HS") for a in self.jwt.algorithms)
             if hs and asym:
@@ -407,6 +414,137 @@ class HostAuthorizationConfig(_Model):
         return self
 
 
+# ---------------------------------------------------------------- identity providers (G1)
+
+IDP_ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512")
+_CLAIM_REF = r"^(/[^\s]{1,255}|[^\s/][^\s]{0,254})$"
+_ATTR_NAME = r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _is_loopback(host: str) -> bool:
+    if host in _LOOPBACK:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class ClaimMapping(_Model):
+    """How a provider's verified claims become WebMind's canonical principal. A claim reference is a top-level
+    claim name (``department``, ``https://example.org/roles``) or, when it starts with ``/``, a JSON pointer into
+    nested claims (``/realm_access/roles``). Claims that are not mapped here never reach authorization."""
+
+    subject: str = Field(default="sub", pattern=_CLAIM_REF)
+    tenant: str | None = Field(
+        default=None,
+        pattern=_CLAIM_REF,
+        description="Optional claim that must be present and equal the provider's tenant (a cross-check; the "
+        "tenant is bound by the provider's configuration, never taken from the token alone).",
+    )
+    roles: str | None = Field(default="roles", pattern=_CLAIM_REF)
+    role_map: dict[str, str] | None = Field(
+        default=None,
+        description="Provider role/group value -> WebMind role of this tenant. When set, unmapped values are "
+        "dropped; several values may map to one role.",
+    )
+    groups: str | None = Field(default=None, pattern=_CLAIM_REF, description="Becomes the `groups` attribute")
+    email: str | None = Field(default=None, pattern=_CLAIM_REF)
+    name: str | None = Field(default=None, pattern=_CLAIM_REF)
+    attributes: dict[str, str] = Field(
+        default_factory=dict, description="WebMind attribute name -> claim reference (the only trusted attributes)"
+    )
+    required: list[Literal["tenant", "roles", "groups", "email", "name"]] = Field(
+        default_factory=list, description="Mapped claims that must be present (an empty list or string is present)"
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> ClaimMapping:
+        for name, ref in self.attributes.items():
+            if not re.match(_ATTR_NAME, name):
+                raise ValueError(f"claims.attributes: invalid attribute name '{name}'")
+            if name == "groups":
+                raise ValueError("claims.attributes: 'groups' is reserved; map it with claims.groups")
+            if not re.match(_CLAIM_REF, ref):
+                raise ValueError(f"claims.attributes.{name}: invalid claim reference '{ref}'")
+        for field in self.required:
+            if getattr(self, field) is None:
+                raise ValueError(f"claims.required names '{field}', but claims.{field} is not mapped")
+        if self.role_map is not None and self.roles is None and self.groups is None:
+            raise ValueError("claims.role_map needs claims.roles or claims.groups to map from")
+        return self
+
+
+class IdentityProviderConfig(_Model):
+    """A tenant's trusted identity provider: tokens are verified with its JWKS keys only."""
+
+    id: str = Field(pattern=_ID_PATTERN)
+    issuer: str = Field(min_length=1, max_length=500, description="Exact `iss` value")
+    audiences: list[str] = Field(min_length=1, max_length=10, description="Accepted `aud` values")
+    algorithms: list[Literal[IDP_ALGORITHMS]] = Field(  # type: ignore[valid-type]
+        min_length=1, description="Explicit allowlist (asymmetric only; `none` and HS* are never accepted)"
+    )
+    jwks_url: str | None = Field(default=None, max_length=1000)
+    jwks_file: str | None = Field(default=None, description="A static JWKS file (offline or pinned keys)")
+    jwks_hosts: list[str] = Field(
+        default_factory=list, description="Hosts jwks_url may use besides the issuer's own host"
+    )
+    jwks_cache_seconds: int = Field(default=900, ge=60, le=86400)
+    jwks_refresh_min_seconds: int = Field(
+        default=60, ge=0, le=3600, description="Minimum interval between refreshes triggered by an unknown key id"
+    )
+    jwks_timeout_ms: int = Field(default=2000, ge=100, le=10000)
+    require_kid: bool = Field(default=True, description="Tokens must name their key (`kid`)")
+    leeway_seconds: int = Field(default=30, ge=0, le=300)
+    max_token_lifetime_seconds: int = Field(default=3600, ge=60, le=86400)
+    claims: ClaimMapping = Field(default_factory=ClaimMapping)
+
+    @model_validator(mode="after")
+    def _check(self) -> IdentityProviderConfig:
+        if (self.jwks_url is None) == (self.jwks_file is None):
+            raise ValueError(f"identity provider '{self.id}': set exactly one of jwks_url or jwks_file")
+        if self.jwks_url is not None:
+            u = urlsplit(self.jwks_url)
+            host = (u.hostname or "").lower()
+            if u.scheme not in ("https", "http") or not host:
+                raise ValueError(f"identity provider '{self.id}': jwks_url must be an absolute https URL")
+            if u.scheme == "http" and not _is_loopback(host):
+                raise ValueError(f"identity provider '{self.id}': jwks_url must use https (http only on loopback)")
+            if u.username or u.password or u.fragment:
+                raise ValueError(f"identity provider '{self.id}': jwks_url must not carry credentials or a fragment")
+            try:
+                ip = ipaddress.ip_address(host)
+            except ValueError:
+                ip = None
+            if ip is not None and not ip.is_loopback and not ip.is_global:
+                raise ValueError(
+                    f"identity provider '{self.id}': jwks_url points at a private, link-local or reserved address"
+                )
+            issuer_host = (urlsplit(self.issuer).hostname or "").lower()
+            allowed = {issuer_host, *(h.lower() for h in self.jwks_hosts)}
+            if host not in allowed and not _is_loopback(host):
+                raise ValueError(
+                    f"identity provider '{self.id}': jwks_url host '{host}' is neither the issuer's host nor listed "
+                    "in jwks_hosts"
+                )
+        return self
+
+    @property
+    def uses_http(self) -> bool:
+        return self.jwks_url is not None and self.jwks_url.startswith("http://")
+
+
+class TenantIdentity(_Model):
+    """How a tenant's users authenticate (G1): its own identity providers."""
+
+    providers: list[IdentityProviderConfig] = Field(default_factory=list)
+    allow_shared_secret: bool = Field(
+        default=False,
+        description="Migration only: also accept shared-key tokens (security.authentication.jwt) for this tenant",
+    )
+
+
 class TenantGovernance(_Model):
     """A tenant's own governance (policy model 2). ``roles`` is the tenant's role namespace: it replaces (never
     merges with) ``security.roles`` for that tenant; omit it to share ``security.roles``. ``policies`` apply only to
@@ -414,6 +552,7 @@ class TenantGovernance(_Model):
 
     roles: dict[str, RoleConfig] | None = None
     policies: list[PolicyStatement] = Field(default_factory=list)
+    identity: TenantIdentity | None = None
 
     @model_validator(mode="after")
     def _check(self) -> TenantGovernance:
@@ -771,7 +910,59 @@ class WebMindConfig(_Model):
             if "*" in self.server.cors_origins:
                 raise ValueError("server.cors_origins must not contain '*' in production")
         self._check_governance()
+        self._check_identity()
         return self
+
+    # -- identity providers (G1) ---------------------------------------------------
+    def identity_providers(self) -> list[tuple[str, IdentityProviderConfig]]:
+        """Every configured identity provider with the tenant it is bound to."""
+        return [
+            (t, idp)
+            for t, block in sorted(self.security.tenants.items())
+            if block.identity is not None
+            for idp in block.identity.providers
+        ]
+
+    def _check_identity(self) -> None:
+        auth = self.security.authentication
+        idps = self.identity_providers()
+        if auth.mode == "host_application" and not auth.jwt.enabled and not idps:
+            raise ValueError(
+                "security.authentication.jwt.enabled is false and no tenant configures identity providers: "
+                "no token could ever be accepted"
+            )
+        if not idps:
+            return
+        if auth.mode != "host_application":
+            raise ValueError("identity providers need security.authentication.mode: host_application")
+        ids = [idp.id for _, idp in idps]
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        if dupes:
+            raise ValueError(f"identity provider ids must be unique: {', '.join(dupes)}")
+        seen: dict[tuple[str, str], str] = {}
+        for tenant, idp in idps:
+            for aud in idp.audiences:
+                other = seen.get((idp.issuer, aud))
+                if other is not None:
+                    raise ValueError(
+                        f"identity providers '{other}' and '{idp.id}' both accept issuer '{idp.issuer}' with audience "
+                        f"'{aud}': a token could not be bound to exactly one tenant"
+                    )
+                seen[(idp.issuer, aud)] = idp.id
+            if auth.jwt.enabled and auth.jwt.issuer is not None and auth.jwt.issuer == idp.issuer:
+                raise ValueError(
+                    f"security.authentication.jwt.issuer equals identity provider '{idp.id}' issuer; shared-key "
+                    "tokens and provider tokens must be distinguishable"
+                )
+            if self.app.environment == "production" and idp.uses_http:
+                raise ValueError(f"identity provider '{idp.id}': plain-http jwks_url is not allowed in production")
+            namespace = self.security.roles_for(tenant)
+            for value, role in (idp.claims.role_map or {}).items():
+                if role not in namespace:
+                    raise ValueError(
+                        f"identity provider '{idp.id}' (tenant '{tenant}'): role_map maps '{value}' to unknown role "
+                        f"'{role}' (only roles of tenant '{tenant}' can be mapped)"
+                    )
 
     @property
     def tenant_mode(self) -> bool:

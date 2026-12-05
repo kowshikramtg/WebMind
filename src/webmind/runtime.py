@@ -59,6 +59,12 @@ class WebMindRuntime:
             default_tenant=cfg.app.default_tenant,
             base_dir=cfg.base_dir,
             tenants=frozenset(cfg.known_tenants()) if cfg.policy_model == 2 and cfg.tenant_mode else None,
+            providers=cfg.identity_providers(),
+            shared_key_tenants_denied=[
+                t
+                for t, b in cfg.security.tenants.items()
+                if b.identity is not None and b.identity.providers and not b.identity.allow_shared_secret
+            ],
         )
         self.audit = AuditLogger(self.db)
         self.embedder: EmbeddingProvider = embedder or create_embedder(cfg.embeddings)

@@ -299,6 +299,31 @@ gap let content of a source moved to another tenant stay visible in the old tena
   - Tenants without their own `roles` share `security.roles`, by design; `policy validate` warns when several tenants share it.
   - The admin API is still one static key that sees every tenant. A tenant-scoped admin identity is not implemented.
 
+### Tenant identity providers (G1, 2026-12-05): security properties and decisions
+
+- **Keys per tenant:**
+  - A token is verified only with the keys of the provider its `(iss, aud)` selects, and its tenant is that provider's tenant.
+  - Tests cover cross-tenant replay, a foreign key reusing another tenant's `kid`, and audience swaps. A tenant claim can only confirm the binding.
+- **Algorithms:**
+  - Explicit asymmetric allowlists per provider.
+  - `none`, HS* and the RS→HS confusion attack are rejected (tested with a token HMAC-signed with the public key).
+  - The key's `alg` must match the token's.
+- **Fail closed:**
+  - JWKS outage, error status, redirect (never followed), oversize documents, unusable keys and unknown `kid`s all reject.
+  - Expired caches are not used.
+  - Provider tokens never fall back to the shared key.
+- **Network constraints:**
+  - https only (http on loopback outside production).
+  - The JWKS host must be the issuer's or listed explicitly; private, link-local and reserved IP literals are rejected.
+  - There is no discovery, and token-supplied key URLs (`jku`/`x5u`) are ignored.
+  - Residual: DNS resolution is not pinned, so restrict egress where internal hostnames are a concern.
+- **Claim trust:**
+  - Only mapped claims reach the principal; the 0.1 free-form `attributes` object is ignored for providers.
+  - Malformed values, nested attribute values and duplicate claim names reject the token. Silently dropping them could defeat deny statements.
+  - `role_map` limits a provider to listed roles, and `validate` warns when roles are passed through unmapped.
+- **Authorization unchanged:** providers produce the same principal type that G2/G3 evaluate. Decisions for a verified principal equal those of the equivalent principal (tested). The host callback receives only the normalized subject.
+- **Shared-key path:** unchanged for tenants without providers. Tenants with providers reject it unless `allow_shared_secret` is set (migration), and `jwt.enabled: false` removes it.
+
 ## 4. Areas checked with no finding
 
 - **SQL injection** through analytics filters, columns, group-by and order-by: no injection path found (all identifiers allow-listed, values bound).

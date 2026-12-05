@@ -26,6 +26,11 @@ class Principal(BaseModel):
     attributes: dict[str, Any] = Field(default_factory=dict)
     authenticated: bool = False
     capabilities: frozenset[str] = frozenset()
+    # Canonical identity details (G1). Informational: authorization uses tenant, roles and attributes only.
+    identity_provider: str | None = None  # the tenant identity provider that verified the token (None: shared key)
+    issuer: str | None = None
+    email: str | None = None
+    display_name: str | None = None
 
     @property
     def user_key(self) -> str:

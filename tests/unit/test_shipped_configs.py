@@ -93,3 +93,25 @@ def test_shipped_tenant_governance_fragment_applies_to_the_demo(tmp_path, monkey
         "revenue-for-finance-staff",
     ]
     assert [f for f in cfg.findings if f.severity == "error"] == []
+
+
+def test_shipped_identity_providers_fragment_applies_with_tenant_governance(tmp_path, monkeypatch):
+    """examples/basic-website/identity-providers.yaml (G1) merges with governance-tenants.yaml and validates."""
+    import shutil
+
+    from webmind.core.config_service import ConfigService
+
+    monkeypatch.setenv("WEBMIND_JWT_SECRET", "x" * 48)
+    demo = ROOT / "examples" / "basic-website"
+    shutil.copy(demo / "webmind.yaml", tmp_path / "webmind.yaml")
+    (tmp_path / "webmind.d").mkdir()
+    shutil.copy(demo / "governance-tenants.yaml", tmp_path / "webmind.d" / "30-governance.yaml")
+    shutil.copy(demo / "identity-providers.yaml", tmp_path / "webmind.d" / "40-identity.yaml")
+    loaded = ConfigService(tmp_path / "webmind.yaml").load()
+    cfg = loaded.config
+    assert [(t, p.id, p.issuer.split("/")[2]) for t, p in cfg.identity_providers()] == [
+        ("default", "lumen-entra", "login.microsoftonline.com"),
+        ("partner", "partner-keycloak", "sso.partner.example"),
+    ]
+    assert cfg.security.roles_for("partner")["editor"].inherits == ["employee"]
+    assert [f for f in loaded.findings if f.severity == "error"] == []

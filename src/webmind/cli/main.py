@@ -354,10 +354,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     bad(f"dataset '{ds.id}': {type(exc).__name__}: {exc}")
             auth = cfg.security.authentication
             if auth.mode == "host_application":
-                ok(f"host-application tokens: {', '.join(auth.jwt.algorithms)}")
-                secret = auth.jwt.secret.get_secret_value() if auth.jwt.secret else ""
-                if "demo" in secret or "change-me" in secret:
-                    warn("JWT secret looks like a placeholder — generate a random one for production")
+                if auth.jwt.enabled:
+                    ok(f"shared-key tokens: {', '.join(auth.jwt.algorithms)}")
+                    secret = auth.jwt.secret.get_secret_value() if auth.jwt.secret else ""
+                    if "demo" in secret or "change-me" in secret:
+                        warn("JWT secret looks like a placeholder — generate a random one for production")
+                else:
+                    ok("shared-key tokens disabled (identity providers only)")
+                for name, (tenant, idp, keys) in sorted(rt.identity.providers.items()):
+                    where = "JWKS file" if idp.jwks_file else "JWKS endpoint"
+                    try:
+                        info = await asyncio.to_thread(keys.describe)
+                        ok(
+                            f"identity provider '{name}' (tenant {tenant}): {where} usable, {info['keys']} signing key(s)"
+                        )
+                    except WebMindError as exc:  # message names the provider and the failure class only
+                        bad(f"{exc} (tenant {tenant}); its users cannot sign in")
             else:
                 ok("public mode: anonymous visitors only see public content")
             if cfg.server.admin_api_key is None:
@@ -551,6 +563,118 @@ def _print_json_or_text(data: Any, text: str, as_json: bool) -> None:
     out = json.dumps(data, indent=2, default=str) if as_json else text
     enc = sys.stdout.encoding or "utf-8"
     print(out.encode(enc, errors="replace").decode(enc))
+
+
+def cmd_auth_validate(args: argparse.Namespace) -> int:
+    """Identity configuration per tenant: shared key, providers, claim mapping and findings. ``--fetch`` also loads
+    every provider's keys. Exit 0 valid, 1 errors (or unusable keys), 2 invalid file. Never prints secrets."""
+    from webmind.core.config_service import ConfigService
+
+    cfg = _load(args)
+    auth = cfg.security.authentication
+    findings = [
+        f for f in ConfigService.check(cfg) if f.path.startswith(("security.authentication", "security.tenants"))
+    ]
+    tenants = sorted(cfg.known_tenants()) if args.tenant is None else [args.tenant]
+    if args.tenant is not None and args.tenant not in cfg.known_tenants():
+        print(f"error: unknown tenant '{args.tenant}'", file=sys.stderr)
+        return 2
+    data: dict[str, Any] = {
+        "mode": auth.mode,
+        "shared_key": {
+            "enabled": auth.mode == "host_application" and auth.jwt.enabled,
+            "algorithms": auth.jwt.algorithms,
+        },
+        "tenants": {},
+    }
+    keysets: dict[str, Any] = {}
+    if args.fetch:
+        from webmind.security.jwks import JwksKeySet
+
+        keysets = {idp.id: JwksKeySet(idp, base_dir=cfg.base_dir) for _, idp in cfg.identity_providers()}
+    failed = False
+    for t in tenants:
+        block = cfg.security.tenants.get(t)
+        ident = block.identity if block is not None else None
+        providers = []
+        for idp in ident.providers if ident is not None else []:
+            entry: dict[str, Any] = {
+                "id": idp.id,
+                "issuer": idp.issuer,
+                "audiences": idp.audiences,
+                "algorithms": idp.algorithms,
+                "keys": idp.jwks_url or f"file:{idp.jwks_file}",
+                "claims": idp.claims.model_dump(exclude_none=True),
+            }
+            if idp.id in keysets:
+                try:
+                    entry["jwks"] = keysets[idp.id].describe()
+                except WebMindError as exc:
+                    entry["jwks"] = {"error": str(exc)}
+                    failed = True
+            providers.append(entry)
+        shared = data["shared_key"]["enabled"] and (ident is None or not ident.providers or ident.allow_shared_secret)
+        data["tenants"][t] = {"providers": providers, "accepts_shared_key_tokens": shared}
+    data["findings"] = [str(f) for f in findings]
+    errors = failed or any(f.severity == "error" for f in findings)
+    if args.json:
+        _print_json_or_text(data, "", True)
+    else:
+        shared_state = "enabled" if data["shared_key"]["enabled"] else "disabled"
+        print(f"authentication mode {auth.mode}; shared-key tokens {shared_state}")
+        for t, info in data["tenants"].items():
+            print(f"tenant {t}: shared-key tokens {'accepted' if info['accepts_shared_key_tokens'] else 'rejected'}")
+            for e in info["providers"]:
+                print(
+                    f"  provider {e['id']}: issuer {e['issuer']}, audiences {', '.join(e['audiences'])}, "
+                    f"algorithms {', '.join(e['algorithms'])}, keys {e['keys']}"
+                )
+                mapped = ", ".join(f"{k}<-{v}" for k, v in e["claims"].items() if isinstance(v, str))
+                print(f"    claims: {mapped}; attributes: {sorted(e['claims'].get('attributes', {}))}")
+                if "jwks" in e:
+                    j = e["jwks"]
+                    print(f"    JWKS: {j['error']}" if "error" in j else f"    JWKS: {j['keys']} key(s) {j['kids']}")
+        for f in data["findings"]:
+            print(f"  {f}")
+        print("identity configuration invalid" if errors else "identity configuration valid")
+    return 1 if errors else 0
+
+
+def cmd_auth_verify(args: argparse.Namespace) -> int:
+    """Verify one token exactly as the API does and print the canonical principal (never the token).
+    Exit 0 accepted, 1 rejected, 2 invalid input."""
+    from webmind.core.errors import AuthenticationError
+    from webmind.runtime import WebMindRuntime
+
+    source = args.token_file
+    raw = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    token = raw.strip()
+    if not token:
+        print("error: no token given", file=sys.stderr)
+        return 2
+    cfg = _load(args)
+    rt = WebMindRuntime(cfg, llm=False, reranker=False)
+    try:
+        p = rt.identity.verify(token)
+    except AuthenticationError as exc:
+        print(f"REJECTED  {exc}")
+        return 1
+    finally:
+        rt.db.dispose()
+    data = {
+        "tenant_id": p.tenant_id,
+        "user_id": p.user_id,
+        "identity_provider": p.identity_provider,
+        "issuer": p.issuer,
+        "email": p.email,
+        "display_name": p.display_name,
+        "roles": sorted(p.roles),
+        "inherited_roles": sorted(rt.policy.role_closure(p.roles, p.tenant_id) - set(p.roles)),
+        "capabilities": sorted(p.capabilities),
+        "attributes": p.attributes,
+    }
+    _print_json_or_text(data, "ACCEPTED\n" + yaml.safe_dump(data, sort_keys=False), args.json)
+    return 0
 
 
 def cmd_policy_show(args: argparse.Namespace) -> int:
@@ -850,6 +974,22 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "apply":
             csp.add_argument("--yes", action="store_true", help="write the change (otherwise only the plan is shown)")
         csp.set_defaults(func=cmd_config)
+
+    sp = sub.add_parser("auth", help="identity providers and token verification")
+    auth_sub = sp.add_subparsers(dest="auth_command", required=True)
+    sp = with_config(auth_sub.add_parser("validate", help="identity configuration per tenant (no secrets printed)"))
+    sp.add_argument("--tenant", help="only this tenant")
+    sp.add_argument("--fetch", action="store_true", help="also load every provider's JWKS keys")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_auth_validate)
+    sp = with_config(
+        auth_sub.add_parser("verify", help="verify a token as the API does; print the canonical principal")
+    )
+    sp.add_argument(
+        "--token-file", required=True, help="file holding the token, or - for stdin (keeps it out of history)"
+    )
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_auth_verify)
 
     sp = sub.add_parser("policy", help="inspect authorization decisions")
     policy_sub = sp.add_subparsers(dest="policy_command", required=True)

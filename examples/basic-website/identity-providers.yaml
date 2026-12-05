@@ -1,0 +1,58 @@
+# Per-tenant identity providers (G1) for the Lumen Valley demo. Install it TOGETHER WITH governance-tenants.yaml
+# (that fragment turns on policy model 2 and tenant mode; this one adds each tenant's identity provider):
+#
+#   webmind config plan  -c examples/basic-website/webmind.yaml --with examples/basic-website/identity-providers.yaml \
+#                        --target webmind.d/40-identity.yaml
+#   webmind config apply -c examples/basic-website/webmind.yaml --with examples/basic-website/identity-providers.yaml \
+#                        --target webmind.d/40-identity.yaml --yes
+#   webmind auth validate -c examples/basic-website/webmind.yaml            # per-tenant summary and findings
+#   webmind auth validate -c examples/basic-website/webmind.yaml --fetch    # also loads each provider's keys
+#   webmind auth verify   -c examples/basic-website/webmind.yaml --token-file token.txt
+#
+# Two tenants, two issuers, two claim formats. The URLs below are placeholders: replace them with your providers'.
+# WebMind fetches keys only from each provider's jwks_url (https; the issuer's host unless listed in jwks_hosts);
+# there is no discovery and no redirect is followed. Providers grant no permission by themselves: their roles are
+# mapped onto the tenant's WebMind roles and then the tenant's rules and statements decide.
+# Roll back: delete webmind.d/40-identity.yaml (the shared-key path keeps working throughout the migration).
+
+security:
+  tenants:
+    default:
+      identity:
+        allow_shared_secret: true          # migration window: shared-key tokens still accepted for this tenant
+        providers:
+          - id: lumen-entra                # an Entra ID style token: flat claims
+            issuer: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0
+            audiences: [api://webmind-lumen]
+            algorithms: [RS256]
+            jwks_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/discovery/v2.0/keys
+            claims:
+              subject: oid
+              roles: roles
+              role_map: {Lumen.Student: student, Lumen.Staff: employee, Lumen.Reviewer: reviewer,
+                         Lumen.Manager: manager}
+              email: preferred_username
+              name: name
+              attributes: {department: extension_department, account: extension_account_status}
+
+    partner:                               # a second tenant with its own role namespace and its own provider
+      roles:
+        employee: {capabilities: [search, documents:read, chat]}   # independent of the default tenant's employee
+        editor: {inherits: [employee], capabilities: [records:read, analytics]}
+      identity:
+        providers:
+          - id: partner-keycloak           # a Keycloak style token: nested roles, groups, a tenant claim
+            issuer: https://sso.partner.example/realms/partner
+            audiences: [webmind]
+            algorithms: [RS256, ES256]
+            jwks_url: https://sso.partner.example/realms/partner/protocol/openid-connect/certs
+            jwks_cache_seconds: 600
+            claims:
+              subject: sub
+              tenant: org                  # must equal "partner" (a cross-check; the binding is this provider)
+              roles: /realm_access/roles
+              role_map: {partner-staff: employee, partner-editor: editor}
+              groups: groups
+              email: email
+              attributes: {department: /attributes/department}
+              required: [tenant, roles]

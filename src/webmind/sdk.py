@@ -69,6 +69,11 @@ class WebMind:
             authenticated=True,
         )
 
+    def verify_token(self, token: str) -> Principal:
+        """Verify a token exactly as the HTTP API does (shared key or the tenant's identity provider) and return the
+        canonical principal. Use this when your application holds the user's identity-provider token."""
+        return self.runtime.identity.verify(token)
+
     async def ask(
         self,
         query: str,

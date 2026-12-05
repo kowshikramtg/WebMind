@@ -54,3 +54,12 @@ With `security.tenants` configured, every token must carry the tenant claim of a
 malformed or unknown tenant answers `401`. Responses only ever contain the caller's tenant's documents and datasets.
 Another tenant's dataset answers `422` "unknown dataset", exactly like a dataset that does not exist. No endpoint
 accepts a tenant parameter for user requests; only the admin-key endpoint `GET /v1/admin/sync/status?tenant=` does.
+
+### Identity-provider tokens
+
+A tenant's identity-provider token is sent like any token: `Authorization: Bearer <token>`. It is verified with
+that provider's keys and bound to that provider's tenant ([identity guide](security/IDENTITY.md)). Every rejection is
+a `401`, including an unknown or untrusted issuer, wrong audience, algorithm, signature or key id, an expired token,
+a tenant-claim mismatch, malformed mapped claims, or an unavailable provider. `GET /v1/me` also returns
+`identity_provider`, `email` and `display_name`; these are informational and never used for authorization.
+In the Python SDK, `WebMind.verify_token(token)` returns the same canonical principal as the API.
