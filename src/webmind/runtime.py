@@ -37,6 +37,18 @@ from webmind.storage.search import DatabaseVectorStore, PgVectorStore, VectorSto
 log = logging.getLogger("webmind")
 
 
+def _health(last_status: str | None, resources_with_errors: int) -> str:
+    """Operational health of a source from its last job: ``never_synced``, ``ok``, ``degraded`` (partial, or
+    resources whose last fetch failed: their previous content stays indexed) or ``failing`` (failed/abandoned)."""
+    if last_status is None:
+        return "never_synced"
+    if last_status in ("failed", "abandoned", "cancelled"):
+        return "failing"
+    if last_status == "partial" or resources_with_errors:
+        return "degraded"
+    return "ok"  # succeeded, or running
+
+
 class WebMindRuntime:
     def __init__(
         self,
@@ -207,6 +219,25 @@ class WebMindRuntime:
         self.needs_reindex = False
         return n
 
+    async def check_source(self, source_id: str) -> list[dict[str, Any]]:
+        """Read-only health check of one configured source through its connector (``connectors test``, doctor).
+        Results are redacted: they never contain the source's credentials."""
+        from webmind.ingestion.connectors.base import redact
+        from webmind.ingestion.sync import build_connector
+
+        src = self.cfg.source(source_id)
+        try:
+            connector = build_connector(self.cfg, src)
+        except Exception as exc:
+            return [{"name": "configuration", "ok": False, "detail": redact(src, f"{type(exc).__name__}: {exc}")}]
+        try:
+            checks = await connector.check()
+        except Exception as exc:
+            return [{"name": "check", "ok": False, "detail": redact(src, f"{type(exc).__name__}: {exc}")}]
+        finally:
+            await connector.aclose()
+        return [{"name": c.name, "ok": c.ok, "detail": redact(src, c.detail)} for c in checks]
+
     def sync_status(self, tenant_id: str) -> dict[str, Any]:
         with self.db.session() as s:
             counts = dict(
@@ -221,8 +252,34 @@ class WebMindRuntime:
                 if self.cfg.tenant_of(src) != tenant_id:
                     continue
                 job = s.execute(
-                    select(SyncJob).where(SyncJob.connector_id == src.id).order_by(SyncJob.started_at.desc()).limit(1)
+                    select(SyncJob)
+                    .where(SyncJob.tenant_id == tenant_id, SyncJob.connector_id == src.id)
+                    .order_by(SyncJob.started_at.desc())
+                    .limit(1)
                 ).scalar_one_or_none()
+                last_ok = s.execute(
+                    select(SyncJob.finished_at)
+                    .where(
+                        SyncJob.tenant_id == tenant_id, SyncJob.connector_id == src.id, SyncJob.status == "succeeded"
+                    )
+                    .order_by(SyncJob.started_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                per_status = dict(
+                    s.execute(
+                        select(Resource.status, func.count())
+                        .where(Resource.tenant_id == tenant_id, Resource.connector_id == src.id)
+                        .group_by(Resource.status)
+                    ).all()
+                )
+                with_errors = s.execute(
+                    select(func.count()).where(
+                        Resource.tenant_id == tenant_id,
+                        Resource.connector_id == src.id,
+                        Resource.status == "active",
+                        Resource.error.is_not(None),
+                    )
+                ).scalar_one()
                 holder = self.sync_engine.leases.holder(sync_lease_name(tenant_id, src.id))
                 running = (
                     {
@@ -239,6 +296,9 @@ class WebMindRuntime:
                         "id": src.id,
                         "type": src.type,
                         "running": running,
+                        "resources": {**per_status, "with_errors": with_errors},
+                        "last_success_at": last_ok.isoformat() if last_ok else None,
+                        "health": _health(job.status if job else None, with_errors),
                         "last_job": None
                         if job is None
                         else {
@@ -246,7 +306,9 @@ class WebMindRuntime:
                             "trigger": job.trigger,
                             "started_at": job.started_at.isoformat() if job.started_at else None,
                             "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-                            "stats": job.stats,
+                            "mode": (job.stats or {}).get("mode", "full"),
+                            "stats": {k: v for k, v in (job.stats or {}).items() if k != "checkpoint"},
+                            "error": job.error,
                         },
                     }
                 )

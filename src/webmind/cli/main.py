@@ -341,11 +341,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 except Exception as exc:
                     bad(f"llm unreachable: {exc}")
             for src in cfg.sources:
-                if src.type == "filesystem":
-                    p = cfg.resolve_path(src.path)
-                    ok(f"source '{src.id}': {p}") if p.is_dir() else bad(f"source '{src.id}': directory not found: {p}")
-                else:
-                    ok(f"source '{src.id}': {src.url}")
+                # The connector's own read-only health check (the same as `webmind connectors test`).
+                try:
+                    results = await asyncio.wait_for(rt.check_source(src.id), timeout=30)
+                except TimeoutError:
+                    results = [{"name": "check", "ok": False, "detail": "timed out after 30 s"}]
+                for c in results:
+                    line = f"source '{src.id}' ({src.type}) {c['name']}: {c['detail']}"
+                    ok(line) if c["ok"] else bad(line)
             for ds in cfg.datasets:
                 try:
                     rt.datasets._engine(ds).connect().close()
@@ -811,46 +814,314 @@ def cmd_policy_diff(args: argparse.Namespace) -> int:
     return 1 if rows else 0
 
 
+def _sources_file(service: Any, source_id: str | None = None) -> tuple[Path, dict[str, Any]]:
+    """The configuration file that defines ``sources`` (main file or one webmind.d fragment) and its raw YAML.
+    With ``source_id``, the file must contain that source."""
+    for f in service.files():
+        raw = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        items = raw.get("sources") if isinstance(raw, dict) else None
+        if isinstance(items, list) and (
+            source_id is None or any(isinstance(x, dict) and x.get("id") == source_id for x in items)
+        ):
+            return f, raw
+    if source_id is not None:
+        raise SystemExit(f"source '{source_id}' is not defined in a top-level `sources` list of any configuration file")
+    main = service.files()[0]
+    return main, yaml.safe_load(main.read_text(encoding="utf-8")) or {}
+
+
+def _connector_source(cfg: Any, source_id: str) -> Any:
+    try:
+        return cfg.source(source_id)
+    except KeyError:
+        raise SystemExit(f"unknown source '{source_id}' (see `webmind connectors list`)") from None
+
+
+def _caps(spec: Any) -> str:
+    c = spec.capabilities
+    out = [f"deletions={c.deletions}"]
+    out += [name for name in ("conditional_fetch", "incremental", "webhooks", "network") if getattr(c, name)]
+    return ", ".join(out)
+
+
 def cmd_connectors(args: argparse.Namespace) -> int:
-    if args.action == "list":
-        cfg = _load(args)
-        if not cfg.sources:
-            print("no sources configured")
-        for s in cfg.sources:
-            where = getattr(s, "url", None) or getattr(s, "path", "")
-            interval = f", every {s.sync.interval_minutes} min" if s.sync.interval_minutes else ""
-            print(
-                f"{s.id:20} {s.type:11} {where}  (tenant: {cfg.tenant_of(s)}, access: {s.access.visibility}{interval})"
-            )
-        return 0
-    # add
-    path = Path(args.config)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    entry: dict[str, Any] = {"id": args.id, "type": args.type, "access": {"visibility": args.visibility}}
-    if args.type == "website":
-        if not args.url:
-            print("--url is required for website sources", file=sys.stderr)
-            return 2
-        entry["url"] = args.url
-    else:
-        if not args.path:
-            print("--path is required for filesystem sources", file=sys.stderr)
-            return 2
-        entry["path"] = args.path
-    if args.visibility == "restricted" and args.roles:
-        entry["access"]["roles"] = args.roles
-    if any(s.get("id") == args.id for s in raw.get("sources", []) or []):
-        print(f"source '{args.id}' already exists", file=sys.stderr)
-        return 1
-    raw.setdefault("sources", []).append(entry)
+    """Connector lifecycle: types, list, add, validate, inspect, test, status, remove.
+
+    Configuration changes go through ConfigService (whole-set validation, atomic write, history); credentials are
+    masked in every output."""
+    from webmind.core import connector_registry
     from webmind.core.config_service import ConfigService
 
-    service = ConfigService(path)
+    action = args.action
+    if action == "types":
+        types = connector_registry.all_types()
+        if args.json:
+            print(
+                json.dumps(
+                    [
+                        {
+                            "type": t.type,
+                            "description": t.description,
+                            "origin": t.origin,
+                            "capabilities": t.capabilities.__dict__,
+                        }
+                        for t in types
+                    ],
+                    indent=2,
+                )
+            )
+            return 0
+        for t in types:
+            print(f"{t.type:12} {t.description}\n{'':12} {_caps(t)} ({t.origin})")
+        for name, err in connector_registry.plugin_errors().items():
+            print(f"plugin {name} failed to load: {err}", file=sys.stderr)
+        return 0
+
+    service = ConfigService(args.config)
+    if action == "add":
+        return _connectors_add(args, service)
+    if action == "remove":
+        return _connectors_remove(args, service)
+
+    loaded = service.load()
+    cfg = loaded.config
+    if action == "list":
+        rows = []
+        for s in cfg.sources:
+            where = ConfigService.effective(cfg)["sources"][cfg.sources.index(s)]
+            target = where.get("url") or where.get("path") or where.get("connection") or ""
+            rows.append(
+                {
+                    "id": s.id,
+                    "type": s.type,
+                    "tenant": cfg.tenant_of(s),
+                    "target": target,
+                    "visibility": s.access.visibility,
+                    "interval_minutes": s.sync.interval_minutes,
+                }
+            )
+        if args.json:
+            print(json.dumps(rows, indent=2))
+            return 0
+        if not rows:
+            print("no sources configured")
+        for r in rows:
+            interval = f", every {r['interval_minutes']} min" if r["interval_minutes"] else ""
+            print(
+                f"{r['id']:20} {r['type']:11} {r['target']}  (tenant: {r['tenant']}, access: {r['visibility']}{interval})"
+            )
+        return 0
+
+    if action == "validate":
+        findings = ConfigService.check(cfg)
+        ids = {args.id} if args.id else {s.id for s in cfg.sources}
+        if args.id:
+            _connector_source(cfg, args.id)
+        relevant = [f for f in findings if f.path.startswith("sources") or any(i in f.message for i in ids)]
+        for f in relevant:
+            print(f)
+        errors = connector_registry.plugin_errors()
+        for name, err in errors.items():
+            print(f"warning: connector plugin {name} failed to load: {err}")
+        print(f"{len(ids)} source(s) valid" + (f", {len(relevant)} finding(s)" if relevant else ""))
+        return 1 if any(f.severity == "error" for f in relevant) else 0
+
+    if action == "inspect":
+        src = _connector_source(cfg, _need_id(args))
+        spec = connector_registry.get(src.type)
+        info = {
+            "id": src.id,
+            "type": src.type,
+            "tenant": cfg.tenant_of(src),
+            "capabilities": spec.capabilities.__dict__ if spec else {},
+            "origin": spec.origin if spec else None,
+            "configuration": ConfigService.effective(cfg)["sources"][cfg.sources.index(src)],
+        }
+        print(json.dumps(info, indent=2, default=str) if args.json else yaml.safe_dump(info, sort_keys=False))
+        return 0
+
+    if action == "test":
+        targets = [_connector_source(cfg, args.id)] if args.id else list(cfg.sources)
+
+        async def run() -> dict[str, list[dict[str, Any]]]:
+            from webmind.runtime import WebMindRuntime
+
+            rt = WebMindRuntime(cfg)
+            try:
+                return {s.id: await rt.check_source(s.id) for s in targets}
+            finally:
+                await rt.close()
+
+        results = asyncio.run(run())
+        failed = any(not c["ok"] for checks in results.values() for c in checks)
+        if args.json:
+            print(json.dumps(results, indent=2))
+        else:
+            for sid, checks in results.items():
+                print(f"[{sid}]")
+                for c in checks:
+                    print(f"  {'ok  ' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}")
+        return 1 if failed else 0
+
+    if action == "status":
+        tenant = args.tenant or (cfg.tenant_of(_connector_source(cfg, args.id)) if args.id else cfg.app.default_tenant)
+
+        def run_status() -> dict[str, Any]:
+            from webmind.runtime import WebMindRuntime
+
+            rt = WebMindRuntime(cfg)
+            try:
+                return rt.sync_status(tenant)
+            finally:
+                rt.db.dispose()
+
+        status = run_status()
+        sources = [x for x in status["sources"] if not args.id or x["id"] == args.id]
+        failing = any(x["health"] == "failing" for x in sources)  # exit 1 in both output forms (monitoring)
+        if args.json:
+            print(json.dumps(sources, indent=2, default=str))
+            return 1 if failing else 0
+        for x in sources:
+            job = x["last_job"] or {}
+            print(
+                f"{x['id']:20} {x['type']:11} health={x['health']}  last={job.get('status', 'never')} "
+                f"({job.get('mode', '-')}, {job.get('finished_at') or job.get('started_at') or '-'})  "
+                f"last success={x['last_success_at'] or '-'}"
+            )
+            print(
+                f"{'':20} resources={x['resources']}"
+                + ("  running: " + str(x["running"]["job_id"]) if x["running"] else "")
+            )
+            if job.get("error"):
+                print(f"{'':20} error: {job['error'][:300]}")
+        return 1 if failing else 0
+    raise SystemExit(f"unknown action {action}")  # pragma: no cover
+
+
+def _need_id(args: argparse.Namespace) -> str:
+    if not args.id:
+        raise SystemExit(f"--id is required for `connectors {args.action}`")
+    return args.id
+
+
+def _connectors_add(args: argparse.Namespace, service: Any) -> int:
+    from webmind.core import connector_registry
+
+    if args.from_file:
+        entry = yaml.safe_load(Path(args.from_file).read_text(encoding="utf-8"))
+        if not isinstance(entry, dict):
+            print("--from-file must contain one source mapping (id, type, ...)", file=sys.stderr)
+            return 2
+        for key in ("id", "type"):
+            if getattr(args, key, None) and key not in entry:
+                entry[key] = getattr(args, key)
+    else:
+        if not args.id:
+            print("--id is required", file=sys.stderr)
+            return 2
+        entry = {"id": args.id, "type": args.type, "access": {"visibility": args.visibility}}
+        if args.type == "website":
+            if not args.url:
+                print("--url is required for website sources", file=sys.stderr)
+                return 2
+            entry["url"] = args.url
+        elif args.type == "filesystem":
+            if not args.path:
+                print("--path is required for filesystem sources", file=sys.stderr)
+                return 2
+            entry["path"] = args.path
+        else:
+            print(f"`{args.type}` sources take nested settings: use --from-file SOURCE.yaml", file=sys.stderr)
+            return 2
+        if args.visibility == "restricted" and args.roles:
+            entry["access"]["roles"] = args.roles
+    if args.tenant:
+        entry["tenant"] = args.tenant
+    if connector_registry.get(str(entry.get("type"))) is None:
+        print(f"unknown source type {entry.get('type')!r} (see `webmind connectors types`)", file=sys.stderr)
+        return 2
+    literal = [
+        k for k, v in entry.items() if k in ("password", "webhook_secret") and isinstance(v, str) and "${" not in v
+    ]
+    if literal:
+        print(
+            f"warning: {', '.join(literal)} is a literal value; prefer an environment reference like ${{DB_PASSWORD}}",
+            file=sys.stderr,
+        )
+    cfg = service.load().config
+    if any(s.id == entry.get("id") for s in cfg.sources):
+        print(f"source '{entry.get('id')}' already exists", file=sys.stderr)
+        return 1
+    path, raw = _sources_file(service)
+    raw.setdefault("sources", []).append(entry)
     candidate = yaml.safe_dump(raw, sort_keys=False)
-    service.plan(candidate)  # validates the whole configuration set (fragments included) before anything is written
-    shutil.copyfile(path, path.with_suffix(path.suffix + ".bak"))
-    service.apply(candidate)  # atomic write; the previous version is also kept under .webmind/history/
-    print(f"added source '{args.id}' (backup: {path.name}.bak; note: YAML comments are not preserved)")
+    plan = service.plan(candidate, target=path)  # validates the whole configuration set before anything is written
+    if plan.blocked:
+        for f in plan.findings:
+            if f.severity == "error":
+                print(f, file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print(f"valid: source '{entry['id']}' ({entry['type']}) would be added to {path.name}")
+        return 0
+    if path == service.files()[0]:
+        shutil.copyfile(path, path.with_suffix(path.suffix + ".bak"))
+    service.apply(candidate, target=path)  # atomic write; the previous version is also kept under .webmind/history/
+    print(
+        f"added source '{entry['id']}' to {path.name} (previous version kept under .webmind/history; "
+        "YAML comments are not preserved). Next: webmind connectors test --id " + entry["id"]
+    )
+    return 0
+
+
+def _connectors_remove(args: argparse.Namespace, service: Any) -> int:
+    source_id = _need_id(args)
+    cfg = service.load().config
+    src = _connector_source(cfg, source_id)
+    tenant = cfg.tenant_of(src)
+    path, raw = _sources_file(service, source_id)
+    raw["sources"] = [x for x in raw["sources"] if not (isinstance(x, dict) and x.get("id") == source_id)]
+    candidate = yaml.safe_dump(raw, sort_keys=False)
+    plan = service.plan(candidate, target=path)
+    if plan.blocked:
+        for f in plan.findings:
+            if f.severity == "error":
+                print(f, file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print(
+            f"valid: source '{source_id}' would be removed from {path.name}"
+            + (" and its index purged" if args.purge else "")
+        )
+        return 0
+    purged = None
+    if args.purge:
+        # Purge first, under the source's lease, so a running sync cannot re-add content afterwards.
+        async def purge() -> int | None:
+            from webmind.runtime import WebMindRuntime
+
+            rt = WebMindRuntime(cfg)
+            try:
+                await rt.initialize()
+                return await rt.sync_engine.purge_source(tenant, source_id, wait_seconds=_wait(args, rt))
+            finally:
+                await rt.close()
+
+        purged = asyncio.run(purge())
+        if purged is None:
+            print(
+                f"source '{source_id}' is syncing elsewhere; nothing was changed (retry, or use --wait)",
+                file=sys.stderr,
+            )
+            return 1
+    service.apply(candidate, target=path)
+    kept = (
+        f"purged {purged} indexed resource(s)"
+        if purged is not None
+        else "its indexed content is hidden from retrieval and kept on disk (re-add the source to restore it, "
+        "or remove with --purge)"
+    )
+    print(f"removed source '{source_id}' from {path.name}; {kept}")
     return 0
 
 
@@ -1062,14 +1333,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wait", type=float, help="seconds to wait if the source is already syncing elsewhere")
     sp.set_defaults(func=cmd_sync)
 
-    sp = with_config(sub.add_parser("connectors", help="list or add sources"))
-    sp.add_argument("action", choices=["list", "add"])
+    sp = with_config(sub.add_parser("connectors", help="connector types and configured sources (lifecycle)"))
+    sp.add_argument("action", choices=["types", "list", "add", "validate", "inspect", "test", "status", "remove"])
     sp.add_argument("--id")
-    sp.add_argument("--type", choices=["website", "filesystem"], default="website")
+    sp.add_argument("--type", default="website", help="connector type for `add` (see `connectors types`)")
     sp.add_argument("--url")
     sp.add_argument("--path")
+    sp.add_argument("--from-file", help="`add`: a YAML file with one source definition (any connector type)")
+    sp.add_argument("--tenant")
     sp.add_argument("--visibility", choices=["public", "restricted"], default="public")
     sp.add_argument("--roles", nargs="*")
+    sp.add_argument("--purge", action="store_true", help="`remove`: also delete the source's indexed content")
+    sp.add_argument("--dry-run", action="store_true", help="`add`/`remove`: validate only, change nothing")
+    sp.add_argument("--wait", type=float, help="`remove --purge`: seconds to wait for a running sync")
+    sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_connectors)
 
     sp = with_config(sub.add_parser("token", help="mint a test user token (development)"))
@@ -1097,7 +1374,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "connectors" and args.action == "add" and not args.id:
+    if args.command == "connectors" and args.action == "add" and not args.id and not args.from_file:
         print("--id is required", file=sys.stderr)
         return 2
     try:

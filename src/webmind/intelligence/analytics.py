@@ -17,7 +17,6 @@ import time
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -33,8 +32,6 @@ from sqlalchemy import (
     Table,
     and_,
     cast,
-    create_engine,
-    event,
     false,
     func,
     literal,
@@ -42,15 +39,16 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import Engine
 from sqlalchemy.sql import ColumnElement, Select
 
 from webmind.core.config import DatasetConfig, WebMindConfig, parse_iso_date
-from webmind.core.errors import AuthorizationError, ConfigurationError, QueryValidationError
+from webmind.core.errors import AuthorizationError, QueryValidationError
 from webmind.core.types import ChartSeries, ChartSpec, Principal, TableResult
 from webmind.security.governance import GovDecision, GovernanceEngine
 from webmind.security.host_authz import HostAuthorizer, HostItem
 from webmind.security.policy import Decision, PolicyEngine
+from webmind.storage.readonly import read_only_engine
 
 # ----------------------------------------------------------------- query specs
 
@@ -120,53 +118,6 @@ _TYPES = {
     "datetime": DateTime,
     "boolean": Boolean,
 }
-
-
-def _read_only_engine(url: str, base_dir: str | Path) -> Engine:
-    u = make_url(url)
-    backend = u.get_backend_name()
-    if backend == "sqlite":
-        db = u.database or ""
-        if not db or db == ":memory:":
-            raise ConfigurationError("dataset sqlite connections must point at a database file")
-        p = Path(db)
-        if not p.is_absolute():
-            p = (Path(base_dir) / p).resolve()
-        # mode=ro: the SQLite library itself refuses writes; query_only is a second guard.
-        engine = create_engine(
-            f"sqlite:///file:{p.as_posix()}?mode=ro&uri=true",
-            connect_args={"check_same_thread": False},
-        )
-
-        @event.listens_for(engine, "connect")
-        def _ro(dbapi_conn, _rec):  # noqa: ANN001
-            dbapi_conn.execute("PRAGMA query_only = ON")
-
-        return engine
-    if backend == "postgresql":
-        engine = create_engine(url, pool_pre_ping=True)
-
-        @event.listens_for(engine, "connect")
-        def _ro_pg(dbapi_conn, _rec):  # noqa: ANN001
-            cur = dbapi_conn.cursor()
-            cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-            cur.close()
-            # Commit so a later pool reset (ROLLBACK) cannot revert the session setting.
-            dbapi_conn.commit()
-
-        return engine
-    if backend in ("mysql", "mariadb"):
-        engine = create_engine(url, pool_pre_ping=True)
-
-        @event.listens_for(engine, "connect")
-        def _ro_my(dbapi_conn, _rec):  # noqa: ANN001
-            cur = dbapi_conn.cursor()
-            cur.execute("SET SESSION TRANSACTION READ ONLY")
-            cur.close()
-            dbapi_conn.commit()
-
-        return engine
-    raise ConfigurationError(f"unsupported dataset backend '{backend}' (sqlite, postgresql, mysql)")
 
 
 def _bucket(col: ColumnElement, bucket: TimeBucket, dialect: str) -> ColumnElement:
@@ -285,7 +236,7 @@ class DatasetRegistry:
     def _engine(self, ds: DatasetConfig) -> Engine:
         with self._lock:
             if ds.connection not in self._engines:
-                self._engines[ds.connection] = _read_only_engine(ds.connection, self.cfg.base_dir)
+                self._engines[ds.connection] = read_only_engine(ds.connection, self.cfg.base_dir)
             return self._engines[ds.connection]
 
     def _table(self, ds: DatasetConfig) -> Table:

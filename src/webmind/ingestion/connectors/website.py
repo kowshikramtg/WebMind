@@ -32,8 +32,8 @@ from urllib.robotparser import RobotFileParser
 import httpcore
 import httpx
 
-from webmind.core.config import WebsiteSourceConfig
-from webmind.ingestion.connectors.base import FetchResult, PreviousState, ResourceRef, SourceConnector
+from webmind.core.config import WebMindConfig, WebsiteSourceConfig
+from webmind.ingestion.connectors.base import FetchResult, HealthCheck, PreviousState, ResourceRef, SourceConnector
 from webmind.ingestion.parsers import detect_kind, extract_links
 
 _SKIP_EXT = re.compile(
@@ -186,6 +186,27 @@ class WebsiteConnector(SourceConnector):
         self._robots: RobotFileParser | None = None
         self._results: dict[str, FetchResult] = {}
         self._last_request = 0.0
+
+    @classmethod
+    def from_config(cls, cfg: WebMindConfig, source: WebsiteSourceConfig) -> WebsiteConnector:
+        return cls(source, cfg.ingestion.max_document_bytes)
+
+    async def check(self) -> list[HealthCheck]:
+        """Fetch robots.txt and the start page through the same guarded client and rules as a crawl."""
+        checks: list[HealthCheck] = []
+        try:
+            status, _ = await self._read(urljoin(self.start, "/robots.txt"))
+            checks.append(HealthCheck("robots.txt", True, f"HTTP {status}"))
+            await self._load_robots()
+            if self._robots is not None and not self._robots.can_fetch(self.cfg.user_agent, self.start):
+                checks.append(HealthCheck("start page", False, "robots.txt disallows the start URL"))
+                return checks
+            result = await self._get(self.start, None)
+            ok = result.status == "ok"
+            checks.append(HealthCheck("start page", ok, "reachable" if ok else (result.error or result.status)))
+        except Exception as exc:  # blocked address, DNS, TLS, timeout
+            checks.append(HealthCheck("connection", False, f"{type(exc).__name__}: {exc}"))
+        return checks
 
     # -- helpers ---------------------------------------------------------------
     def _in_scope(self, url: str) -> bool:

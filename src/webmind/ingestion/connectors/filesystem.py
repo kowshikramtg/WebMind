@@ -10,8 +10,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from webmind.core.config import FilesystemSourceConfig
-from webmind.ingestion.connectors.base import FetchResult, PreviousState, ResourceRef, SourceConnector
+from webmind.core.config import FilesystemSourceConfig, WebMindConfig
+from webmind.ingestion.connectors.base import (
+    FetchResult,
+    HealthCheck,
+    PreviousState,
+    ResourceRef,
+    SourceConnector,
+)
 
 
 class FilesystemConnector(SourceConnector):
@@ -22,6 +28,16 @@ class FilesystemConnector(SourceConnector):
         self.cfg = cfg
         self.root = root.resolve()
         self.max_bytes = max_bytes
+
+    @classmethod
+    def from_config(cls, cfg: WebMindConfig, source: FilesystemSourceConfig) -> FilesystemConnector:
+        return cls(source, cfg.resolve_path(source.path), cfg.ingestion.max_document_bytes)
+
+    async def check(self) -> list[HealthCheck]:
+        if not self.root.is_dir():
+            return [HealthCheck("directory", False, f"{self.root} is not a directory")]
+        n = len(await asyncio.to_thread(self._scan))
+        return [HealthCheck("directory", True, f"{n} matching file(s) under {self.root}")]
 
     def _resolve(self, uri: str) -> Path | None:
         p = (self.root / uri).resolve()

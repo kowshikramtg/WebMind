@@ -114,6 +114,8 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
   - A fresh-machine smoke job in CI installs the published artifacts from TestPyPI and the npm `next` tag, then runs `init → index → ask → serve → widget.js → /v1/me`.
 
 ### P1-3 Plugin registry (entry points) · LB · L
+> **Status (2026-12-05, Integration Platform v1):** done for connectors: `core/connector_registry.py`, built-ins registered through the same path, plugin-supplied Pydantic models via the `webmind.connectors` entry-point group, `webmind connectors types`. Plugin resources go through the unchanged engine (`access_for`, tenant assignment; tested with a test plugin). Still open: the other entry-point groups (`.llm`, `.embeddings`, ...), `webmind plugins list` and the example plugin package.
+
 - **Current:** connectors and providers are closed sets (GAP F2/F3).
 - **Rationale:** this is the north-star requirement of "without modifying WebMind's source". It is cheaper to establish before 1.0 than after users depend on the closed config schema.
 - **Scope:**
@@ -129,6 +131,8 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
   - Unknown types still fail validation with a clear message.
 
 ### P1-4 Database-rows and HTTP-JSON sources · LB · M
+> **Status (2026-12-05):** the `database` source is done (read-only connection, configured tables instead of free SQL, column mapping, `updated` watermark with lookback and periodic full reconciliation, row ACL/label columns; SQLite and PostgreSQL tested). `http_json` is not implemented.
+
 - **Current:** missing. SQL is analytics-only.
 - **Rationale:** "dynamic data platforms" (catalogs, course listings, directories) are a primary audience.
 - **Scope:**

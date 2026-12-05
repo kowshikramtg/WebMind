@@ -10,6 +10,7 @@ code exists but was not exercised in the author's environment.
 | Provider interfaces; Ollama, OpenAI-compatible, Anthropic | Done. Ollama/OpenAI tested against mocked HTTP; Anthropic against a fake SDK client (request shape). **Not run against live services.** |
 | Embeddings: hashing, Ollama, OpenAI-compatible | Done; hashing tested; remote ones mocked. sentence-transformers / cross-encoder: code only, **untested here**. |
 | Website crawler, filesystem connector | Done, tested (crawler against an in-memory site) |
+| Integration platform v1: connector type registry (built-ins + `webmind.connectors` entry points), `database` source (read-only, row ACLs/labels, checkpointed incremental sync), `connectors types/add/validate/inspect/test/status/remove`, source health in status and doctor | Done; tested on SQLite and PostgreSQL (`tests/integration/test_integration_platform.py`). REST/SaaS/S3 connector types not built in. MySQL database sources untested |
 | HTML/Markdown/PDF/text parsing; DOCX | HTML/MD/PDF/text tested; **DOCX untested** |
 | Sync: new/changed/deleted/unchanged, versioning, retention, CAS, embedding cache | Done, tested on SQLite |
 | Hybrid retrieval (vector + FTS5/BM25, RRF), citations, navigation deep links | Done, tested (SQLite) |

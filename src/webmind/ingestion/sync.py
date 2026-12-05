@@ -24,12 +24,11 @@ from typing import Any
 
 from sqlalchemy import delete, func, select, update
 
-from webmind.core.config import FilesystemSourceConfig, SourceConfig, WebMindConfig, WebsiteSourceConfig
+from webmind.core import connector_registry
+from webmind.core.config import SourceConfig, WebMindConfig
 from webmind.core.errors import ConnectorError
 from webmind.ingestion.chunking import chunk_document, embedding_text
-from webmind.ingestion.connectors.base import FetchResult, PreviousState, ResourceRef, SourceConnector
-from webmind.ingestion.connectors.filesystem import FilesystemConnector
-from webmind.ingestion.connectors.website import WebsiteConnector
+from webmind.ingestion.connectors.base import FetchResult, PreviousState, ResourceRef, SourceConnector, redact
 from webmind.ingestion.parsers import detect_kind, parse_document
 from webmind.providers.base import EmbeddingProvider
 from webmind.storage.database import Database
@@ -67,18 +66,41 @@ class SyncReport:
     duration_ms: float = 0.0
     error_samples: list[str] = field(default_factory=list)
     skipped_reason: str | None = None
+    mode: str = "full"  # "full" or "incremental" (change-tracked listing; deletions wait for a full sync)
+    checkpoint: dict[str, Any] | None = None  # stored only when the whole sync succeeded under its lease
 
     def as_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items()}
 
 
 def build_connector(cfg: WebMindConfig, source: SourceConfig) -> SourceConnector:
-    max_bytes = cfg.ingestion.max_document_bytes
-    if isinstance(source, WebsiteSourceConfig):
-        return WebsiteConnector(source, max_bytes)
-    if isinstance(source, FilesystemSourceConfig):
-        return FilesystemConnector(source, cfg.resolve_path(source.path), max_bytes)
-    raise ConnectorError(f"unsupported source type: {source.type}")  # pragma: no cover
+    """The connector for ``source``, built by its type's registered factory (``core/connector_registry.py``)."""
+    spec = connector_registry.get(source.type)
+    if spec is None:  # pragma: no cover - configuration validation rejects unknown types
+        raise ConnectorError(f"unsupported source type: {source.type}")
+    return spec.build(cfg, source)
+
+
+def checkpoint_of(db: Database, source: SourceConfig, tenant: str) -> dict[str, Any] | None:
+    """The checkpoint of the source's latest fully successful sync that recorded one (targeted webhook syncs record
+    none), if it was taken with the current source configuration. A configuration change (tables, filters,
+    columns, ...) invalidates it, so the next sync is a full one. Checkpoints are written with the job's fenced
+    completion (``LeaseStore.finish_job``): a sync that failed, was interrupted or lost its lease never stores one."""
+    cfg_hash = sha256_hex(source.model_dump_json().encode())
+    with db.session() as s:
+        rows = s.execute(
+            select(SyncJob.stats)
+            .where(SyncJob.tenant_id == tenant, SyncJob.connector_id == source.id, SyncJob.status == "succeeded")
+            .order_by(SyncJob.started_at.desc())
+            .limit(50)
+        ).scalars()
+        for stats in rows:
+            cp = stats.get("checkpoint") if isinstance(stats, dict) else None
+            if isinstance(cp, dict):
+                if cp.get("config_hash") != cfg_hash or not isinstance(cp.get("state"), dict):
+                    return None
+                return cp["state"]
+    return None
 
 
 def access_rule_for(source: SourceConfig, uri: str, public_url: str | None) -> tuple[dict[str, Any], str]:
@@ -256,6 +278,7 @@ class SyncEngine:
                 if r.status == "active" and not rebuild and r.native is not None
             }
             connector.prepare(previous)
+            connector.resume(None if (rebuild or uris) else checkpoint_of(self.db, source, tenant))
 
             seen: set[str] = set()
             if uris:  # targeted (webhook) sync
@@ -270,8 +293,10 @@ class SyncEngine:
                     report.discovered += 1
                     seen.add(ref.uri)
                     await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
-                # Resources that disappeared from the source.
-                for uri, res in existing.items():
+                report.mode = "incremental" if connector.changes_only else "full"
+                # Resources that disappeared from the source (not after a change-tracked listing: there, unlisted
+                # resources are unchanged; the next full sync reconciles deletions).
+                for uri, res in [] if connector.changes_only else existing.items():
                     if uri in seen or res.status != "active":
                         continue
                     lease.check()
@@ -280,10 +305,14 @@ class SyncEngine:
                         self._mark_deleted(res.id, tenant)
                         report.deleted += 1
             report.status = "partial" if report.errors else "succeeded"
+            if report.status == "succeeded" and not uris:
+                state = connector.checkpoint()
+                if state is not None:
+                    report.checkpoint = {"config_hash": sha256_hex(source.model_dump_json().encode()), "state": state}
         except Exception as exc:
             report.status = "failed"
             report.errors += 1
-            report.error_samples.append(f"{type(exc).__name__}: {exc}"[:500])
+            report.error_samples.append(redact(source, f"{type(exc).__name__}: {exc}")[:500])
             log.exception("sync of source %s failed", source.id)
         finally:
             if report.status == "running":  # cancelled (shutdown) before finishing
@@ -338,8 +367,8 @@ class SyncEngine:
         if result.status == "error":
             report.errors += 1
             if len(report.error_samples) < 10:
-                report.error_samples.append(f"{ref.uri}: {result.error}")
-            self._record_error(tenant, source.id, ref.uri, result.error or "error")
+                report.error_samples.append(redact(source, f"{ref.uri}: {result.error}"))
+            self._record_error(tenant, source.id, ref.uri, redact(source, result.error or "error"))
             return
         try:
             outcome = await self._ingest(source, tenant, result, rebuild=rebuild)
@@ -347,8 +376,8 @@ class SyncEngine:
             log.exception("failed to ingest %s", ref.uri)
             report.errors += 1
             if len(report.error_samples) < 10:
-                report.error_samples.append(f"{ref.uri}: {type(exc).__name__}: {exc}"[:500])
-            self._record_error(tenant, source.id, ref.uri, f"{type(exc).__name__}: {exc}")
+                report.error_samples.append(redact(source, f"{ref.uri}: {type(exc).__name__}: {exc}")[:500])
+            self._record_error(tenant, source.id, ref.uri, redact(source, f"{type(exc).__name__}: {exc}"))
             return
         setattr(report, outcome, getattr(report, outcome) + 1)
 
@@ -421,6 +450,35 @@ class SyncEngine:
             ).scalar_one_or_none()
             if res:
                 res.error = error[:2000]
+
+    async def purge_source(self, tenant: str, source_id: str, *, wait_seconds: float = 0.0) -> int | None:
+        """Delete the indexed content of one source of one tenant (``connectors remove --purge``), under the source's
+        sync lease so it cannot race a sync. Resources are marked deleted and their chunks and vectors removed,
+        exactly as when the source itself deletes them. Returns the number purged, or ``None`` if the source is
+        syncing elsewhere."""
+        lease = await self.leases.acquire(
+            sync_lease_name(tenant, source_id), self.cfg.synchronization.lease_ttl_seconds, wait_seconds=wait_seconds
+        )
+        if lease is None:
+            return None
+        try:
+            with self.db.session() as s:
+                ids = list(
+                    s.execute(
+                        select(Resource.id).where(
+                            Resource.tenant_id == tenant,
+                            Resource.connector_id == source_id,
+                            Resource.status != "deleted",
+                        )
+                    ).scalars()
+                )
+            for rid in ids:
+                lease.check()
+                self._mark_deleted(rid, tenant)
+            self.db.bump_generation(tenant)
+            return len(ids)
+        finally:
+            lease.release()
 
     def _mark_deleted(self, resource_id: str, tenant: str) -> None:
         with self.db.session() as s:

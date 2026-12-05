@@ -1,0 +1,25 @@
+# A database source for the demo: index the demo projects table as searchable documents.
+#
+#   python setup_demo.py                                   # creates generated/records.db
+#   webmind connectors add --from-file database-source.yaml
+#   webmind connectors test --id projects-index
+#   webmind sync --source projects-index
+#   webmind connectors status --id projects-index
+#
+# The same table is also the `projects` dataset (queried live for numbers and charts); this source copies its rows
+# into the search index instead. See docs/connectors/README.md.
+id: projects-index
+type: database
+connection: sqlite:///./generated/records.db   # resolved against this directory; opened read-only
+access: { visibility: restricted, roles: [employee] }
+tables:
+  - name: projects
+    id: project                 # documents are project/<id>
+    key: id
+    title: name
+    content: [name]
+    fields: [department, status, budget]
+    labels: { department: department }
+    where: { status: [active, planned] }
+# No `incremental`: `created_at` is not an update timestamp, so change tracking would be unreliable.
+# Unchanged rows are still recognized by their hash and not re-ingested.

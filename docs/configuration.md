@@ -92,7 +92,7 @@ webmind config apply --with candidate.yaml --yes                           # wri
 - Writes atomically (temporary file, fsync, rename) and keeps the previous version under `.webmind/history/`.
 - Only targets the main file or a `webmind.d/*.yaml` fragment.
 
-`webmind connectors add` uses the same path.
+`webmind connectors add` and `webmind connectors remove` use the same path ([connector lifecycle](connectors/README.md#lifecycle-cli)).
 
 **Applied changes take effect when WebMind restarts. There is no hot reload in this version.**
 
@@ -115,7 +115,7 @@ webmind config apply --with candidate.yaml --yes                           # wri
 ```yaml
 sources:
   - id: website              # unique; becomes the connector id
-    type: website            # or: filesystem
+    type: website            # or: filesystem, database, or a plugin type (`webmind connectors types`)
     url: https://example.org
     tenant: default          # optional; defaults to app.default_tenant
     use_sitemap: true
@@ -144,6 +144,48 @@ The data stays on disk, so re-adding the source restores it without a re-sync.
 
 `filesystem` sources take `path`, `patterns` (globs), `exclude`, and `base_url` (public URL for
 citation links). Hidden files and anything resolving outside `path` are skipped.
+
+### Database sources
+
+These index table rows as documents. Architecture, safety and checkpoint semantics:
+[connectors/README.md § The database connector](connectors/README.md#the-database-connector).
+
+```yaml
+sources:
+  - id: kb
+    type: database
+    tenant: default
+    connection: postgresql+psycopg://webmind_reader@db.internal:5432/support   # sqlite, postgresql, mysql
+    password: ${KB_DB_PASSWORD}     # optional; injected only when connecting, masked everywhere
+    connect_timeout_seconds: 10
+    page_size: 500                  # rows per keyset page
+    access: { visibility: restricted, roles: [employee] }
+    path_rules:                     # matched against "<table id>/<key>"
+      - { pattern: "^articles/", access: { visibility: public } }
+    tables:
+      - name: public.articles       # [schema.]table
+        id: articles                # URI prefix (default: the table name)
+        key: id                     # unique, non-null; one document per key
+        title: title
+        content: [summary, body]    # text columns forming the body
+        fields: [team, status]      # shown as "name: value" lines
+        url: https://support.example.com/articles/{id}   # citation link; {column} placeholders
+        updated: updated_at         # timestamp or monotonic number column (needed for incremental)
+        labels: { team: team }      # webmind:label:team (G2 conditions)
+        acl_users: readers          # comma-separated or array column; narrows access (policy model 2 only)
+        acl_groups: groups
+        where: { status: published }  # equality / IN filters (bound values), e.g. {region: [eu, us]}
+        max_rows: 50000
+    incremental:
+      enabled: false                # true only if `updated` is set on every insert and update
+      lookback_seconds: 300
+      full_every: 24                # every Nth sync is a full one (reconciles deleted rows)
+    sync: { interval_minutes: 30 }
+```
+
+- Identifiers are validated, and the tables and columns must exist (checked by `webmind connectors test`).
+- Rows outside `where` are not indexed: a row that leaves the filter is deleted at the next full sync.
+- A change of the source's configuration discards its checkpoint, so the next sync is a full one.
 
 An **access rule** is `{visibility: public}` or `{visibility: restricted, roles: [...],
 attributes: {key: value|[values]}}`. Restricted with no roles/attributes means "any signed-in

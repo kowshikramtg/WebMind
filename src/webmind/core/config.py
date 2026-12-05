@@ -15,14 +15,25 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    SerializeAsAny,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _ID_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}$"
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=False)
+    # hide_input_in_errors: validation errors never echo values (they may be secrets substituted from the environment).
+    model_config = ConfigDict(extra="forbid", frozen=False, hide_input_in_errors=True)
 
 
 # --------------------------------------------------------------------------- app
@@ -643,6 +654,10 @@ class SyncSchedule(_Model):
 
 
 class _SourceBase(_Model):
+    """Fields every configured source (a connection of some connector type) has. Connector types extend it with
+    ``type: Literal["<name>"]`` and their own settings (see ``core/connector_registry.py``)."""
+
+    type: str
     id: str = Field(pattern=_ID_PATTERN)
     tenant: str | None = Field(default=None, pattern=_ID_PATTERN)
     access: AccessRule = Field(default_factory=lambda: AccessRule(visibility="public"))
@@ -690,7 +705,34 @@ class FilesystemSourceConfig(_SourceBase):
     )
 
 
-SourceConfig = Annotated[WebsiteSourceConfig | FilesystemSourceConfig, Field(discriminator="type")]
+# Public names for connector types defined outside this module (plugins, ingestion/connectors/*).
+SourceBase = _SourceBase
+ConfigModel = _Model
+
+
+def _source_from_registry(value: Any) -> Any:
+    """Validate a source with its connector type's configuration model (looked up in the registry)."""
+    if isinstance(value, _SourceBase) or not isinstance(value, dict):
+        return value
+    from webmind.core import connector_registry
+
+    kind = value.get("type")
+    spec = connector_registry.get(kind) if isinstance(kind, str) else None
+    if spec is None:
+        known = ", ".join(t.type for t in connector_registry.all_types())
+        failed = connector_registry.plugin_errors()
+        extra = f"; plugins that failed to load: {', '.join(failed)}" if failed else ""
+        raise ValueError(f"unknown source type {kind!r} (known: {known}){extra}")
+    try:
+        return spec.model().model_validate(value)
+    except ValidationError as exc:
+        where = value.get("id", "?")
+        details = "; ".join(f"{'.'.join(str(x) for x in e['loc']) or kind}: {e['msg']}" for e in exc.errors())
+        raise ValueError(f"source '{where}' ({kind}): {details}") from None
+
+
+# A source of any registered connector type. Serialized with its own model's fields.
+SourceConfig = Annotated[SerializeAsAny[_SourceBase], BeforeValidator(_source_from_registry)]
 
 
 # ---------------------------------------------------------------------- datasets
@@ -911,7 +953,17 @@ class WebMindConfig(_Model):
                 raise ValueError("server.cors_origins must not contain '*' in production")
         self._check_governance()
         self._check_identity()
+        self._check_sources()
         return self
+
+    def _check_sources(self) -> None:
+        """Connector-type checks that need the whole configuration (e.g. features that need policy model 2)."""
+        from webmind.core import connector_registry
+
+        for src in self.sources:
+            spec = connector_registry.get(src.type)
+            if spec is not None:
+                spec.validate_in(self, src)
 
     # -- identity providers (G1) ---------------------------------------------------
     def identity_providers(self) -> list[tuple[str, IdentityProviderConfig]]:
