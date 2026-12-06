@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import html
 import json
 import re
 from collections.abc import AsyncIterator
@@ -54,6 +53,7 @@ from webmind.ingestion.connectors.base import (
     SourceConnector,
     redact,
 )
+from webmind.ingestion.connectors.render import as_list, render_document
 from webmind.storage.readonly import read_only_engine
 
 _IDENT = r"^[A-Za-z_][A-Za-z0-9_$]{0,62}$"
@@ -170,14 +170,6 @@ def _jsonable(v: Any) -> Any:
 def _text(v: Any) -> str:
     v = _jsonable(v)
     return "" if v is None else str(v)
-
-
-def _list(v: Any) -> list[str]:
-    if v is None:
-        return []
-    if isinstance(v, (list, tuple)):
-        return [str(x).strip() for x in v if str(x).strip()]
-    return [x.strip() for x in str(v).split(",") if x.strip()]
 
 
 class DatabaseConnector(SourceConnector):
@@ -352,6 +344,8 @@ class DatabaseConnector(SourceConnector):
             self.changes_only = True  # unlisted rows are unchanged; deletions wait for the next full sync
         else:
             self.discovery_complete = not truncated  # truncated: missing rows are confirmed one by one
+        if truncated:
+            self._next = None  # an incomplete listing never advances the checkpoint (unseen rows would be skipped)
 
     def _locate(self, uri: str) -> tuple[Any, Any] | None:
         prefix, _, raw = uri.partition("/")
@@ -423,27 +417,15 @@ class DatabaseConnector(SourceConnector):
         return _PLACEHOLDER.sub(lambda m: quote(_text(row.get(m.group(1))), safe=""), t.url)
 
     def _render(self, t: Any, row: dict[str, Any]) -> str:
-        esc = html.escape
         title = _text(row.get(t.title)) if t.title else f"{t.prefix} {_text(row.get(t.key))}"
-        head = [f"<title>{esc(title)}</title>"]
-        # A NULL or empty ACL column means "no row-level restriction" (the source's access rules still apply);
-        # a non-empty one narrows access to the listed users/groups.
-        for kind, col in (("users", t.acl_users), ("groups", t.acl_groups)):
-            values = _list(row.get(col)) if col else []
-            if values:
-                head.append(f'<meta name="webmind:acl:{kind}" content="{esc(",".join(values))}">')
-        for label, col in sorted(t.labels.items()):
-            head.append(f'<meta name="webmind:label:{label}" content="{esc(_text(row.get(col)))}">')
-        body = [f"<h1>{esc(title)}</h1>"]
-        if t.fields:
-            items = "".join(f"<li>{esc(c)}: {esc(_text(row.get(c)))}</li>" for c in t.fields)
-            body.append(f"<ul>{items}</ul>")
-        for c in t.content:
-            text = _text(row.get(c))
-            if text:
-                paragraphs = "".join(f"<p>{esc(p)}</p>" for p in re.split(r"\n\s*\n", text) if p.strip())
-                body.append(f"<section>{paragraphs}</section>")
-        return f"<!doctype html><html><head>{''.join(head)}</head><body>{''.join(body)}</body></html>"
+        return render_document(
+            title,
+            fields=[(c, _text(row.get(c))) for c in t.fields],
+            content=[_text(row.get(c)) for c in t.content],
+            labels={label: _text(row.get(col)) for label, col in t.labels.items()},
+            acl_users=as_list(row.get(t.acl_users)) if t.acl_users else (),
+            acl_groups=as_list(row.get(t.acl_groups)) if t.acl_groups else (),
+        )
 
     # -- health ---------------------------------------------------------------------------------
     async def check(self) -> list[HealthCheck]:

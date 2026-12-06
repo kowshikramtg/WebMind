@@ -67,6 +67,7 @@ class SyncReport:
     error_samples: list[str] = field(default_factory=list)
     skipped_reason: str | None = None
     mode: str = "full"  # "full" or "incremental" (change-tracked listing; deletions wait for a full sync)
+    diagnostics: dict[str, Any] | None = None  # connector progress details (never credentials)
     checkpoint: dict[str, Any] | None = None  # stored only when the whole sync succeeded under its lease
 
     def as_dict(self) -> dict[str, Any]:
@@ -313,10 +314,20 @@ class SyncEngine:
             report.status = "failed"
             report.errors += 1
             report.error_samples.append(redact(source, f"{type(exc).__name__}: {exc}")[:500])
-            log.exception("sync of source %s failed", source.id)
+            # The message is redacted; the traceback only for unexpected errors (connector errors are credential-free).
+            log.error(
+                "sync of source %s failed: %s",
+                source.id,
+                redact(source, f"{type(exc).__name__}: {exc}")[:500],
+                exc_info=not isinstance(exc, ConnectorError),
+            )
         finally:
             if report.status == "running":  # cancelled (shutdown) before finishing
                 report.status = "cancelled"
+            try:
+                report.diagnostics = connector.diagnostics()
+            except Exception:  # diagnostics must never fail a sync
+                log.debug("diagnostics unavailable for source %s", source.id)
             if own_connector:
                 await connector.aclose()
             report.duration_ms = round((time.perf_counter() - started) * 1000, 1)

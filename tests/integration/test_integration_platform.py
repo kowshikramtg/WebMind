@@ -138,7 +138,9 @@ def test_builtin_types_and_capabilities():
 
 
 def test_unknown_source_type_is_rejected_with_the_known_types(demo_dir):
-    with pytest.raises(ConfigurationError, match=r"unknown source type 'jira' \(known: database, filesystem, website"):
+    with pytest.raises(
+        ConfigurationError, match=r"unknown source type 'jira' \(known: database, filesystem, rest, website"
+    ):
         config_from_dict(cfg_dict(demo_dir, {"id": "j", "type": "jira"}), base_dir=demo_dir)
 
 
@@ -338,6 +340,19 @@ async def test_truncated_listing_never_deletes(demo_dir, kb):
         (r,) = await rt.sync("kb")
         assert r.deleted == 0
         assert set(active(rt)) == {"articles/1", "articles/2"}  # confirmed present one by one
+    finally:
+        await rt.close()
+
+
+async def test_truncated_listing_never_advances_the_checkpoint(demo_dir, kb):
+    src = db_source(table={"max_rows": 1}, incremental={"enabled": True, "lookback_seconds": 0})
+    rt = await make(demo_dir, cfg_dict(demo_dir, src), sync=False)
+    try:
+        (r,) = await rt.sync("kb")
+        assert r.status == "succeeded" and r.checkpoint is None
+        assert checkpoint_of(rt.db, rt.cfg.source("kb"), "default") is None
+        (again,) = await rt.sync("kb")
+        assert again.mode == "full"  # no checkpoint: the next sync is a full one, not an incremental that skips rows
     finally:
         await rt.close()
 

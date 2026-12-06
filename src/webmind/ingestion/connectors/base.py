@@ -12,6 +12,7 @@ access metadata, identity and authorization. Contract summary:
 - ``resume(checkpoint)`` receives the checkpoint of the last fully successful sync (or ``None``: do a full run);
   ``checkpoint()`` returns the one to store. The engine stores it only when the whole sync succeeded under its
   lease, so an interrupted, failed or partial run repeats from the previous checkpoint.
+- ``diagnostics()`` returns credential-free progress details for the job record.
 - ``check()`` is a read-only health check (``webmind connectors test``, ``doctor``).
 - Errors must not contain credentials; the engine additionally redacts every error with :func:`redact`.
 """
@@ -134,6 +135,11 @@ class SourceConnector(ABC):
 
     def checkpoint(self) -> dict[str, Any] | None:
         """The checkpoint to store if this sync succeeds completely (``None``: the type keeps none)."""
+        return None
+
+    def diagnostics(self) -> dict[str, Any] | None:
+        """Credential-free progress and failure details of the last run (requests, pages, retries, failure
+        category ...). Stored in the job's stats and shown by `connectors status` and the status API."""
         return None
 
     async def check(self) -> list[HealthCheck]:

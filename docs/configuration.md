@@ -187,6 +187,85 @@ sources:
 - Rows outside `where` are not indexed: a row that leaves the filter is deleted at the next full sync.
 - A change of the source's configuration discards its checkpoint, so the next sync is a full one.
 
+### REST API sources
+
+These index the records of JSON endpoints. Architecture, security model, failure categories and sync semantics:
+[connectors/README.md § REST API connector](connectors/README.md#rest-api-connector); runnable example:
+[`examples/rest-api/`](../examples/rest-api/README.md).
+
+```yaml
+sources:
+  - id: kb-api
+    type: rest
+    tenant: default
+    base_url: https://api.example.com/v2          # no credentials, no query; plain http only for local/private APIs
+    allow_private_network:                        # unset: allowed only if base_url is localhost or a private IP
+    auth:                                         # none (default) | api_key | bearer | basic | oauth2_client_credentials
+      type: oauth2_client_credentials
+      token_url: https://api.example.com/oauth/token    # the API's own origin, or a host listed in auth_hosts
+      client_id: ${KB_CLIENT_ID}
+      client_secret: ${KB_CLIENT_SECRET}
+      scope: read
+      client_auth: body                           # or: basic
+    # bearer:   { type: bearer, token: ${KB_TOKEN} }
+    # api_key:  { type: api_key, name: X-Api-Key, value: ${KB_KEY}, location: header }   # or location: query
+    # basic:    { type: basic, username: svc, password: ${KB_PASSWORD} }
+    auth_hosts: []                                # extra hosts allowed for the OAuth token endpoint only
+    headers: { X-Client: webmind }                # static headers; treated as secret in output; no Authorization/Cookie/Host
+    timeout_seconds: 30                           # deadline of one request attempt
+    max_response_bytes: 5000000
+    max_requests: 2000                            # per sync, retries included
+    max_redirects: 3                              # same host only
+    request_delay_seconds: 0                      # minimum spacing between requests
+    retry: { max_retries: 3, backoff_seconds: 0.5, max_backoff_seconds: 30, max_retry_after_seconds: 60 }
+    access: { visibility: restricted, roles: [employee] }
+    endpoints:
+      - id: articles                              # URI prefix: articles/<key>
+        path: /articles                           # below base_url; plain path only
+        method: GET                               # POST needs read_only_post: true (a read-only query)
+        params: { status: published }             # fixed query parameters (no credentials)
+        records: /data                            # JSON pointer to the list ('' = the response is the list)
+        key: /id                                  # unique id of a record (string or integer)
+        title: /title
+        content: [/body, /summary]                # values forming the document text
+        fields: { team: /team, status: /status }  # shown as "label: value"
+        url: https://app.example.com/articles/{key}   # citations; {key} and {field label} placeholders
+        updated: /updated_at                      # last-modified value (ISO 8601 or epoch)
+        labels: { team: /team }                   # webmind:label:* for G2 conditions
+        acl_users: /readers                       # optional: narrows access (policy model 2 only)
+        acl_groups: /groups
+        pagination:                               # none | page | offset | cursor | link
+          type: cursor
+          cursor_param: cursor
+          next_cursor: /meta/next                 # pointer to the next cursor; null/absent ends the listing
+          size_param: limit
+          size: 100
+          # has_more: /meta/has_more              # optional explicit end conditions (never guessed):
+          # total: /meta/total
+          # stop_on_short_page: false             # page/offset only, if the API pages exactly
+        # page:   { type: page, page_param: page, size_param: per_page, size: 100, start: 1 }
+        # offset: { type: offset, offset_param: offset, limit_param: limit, size: 100 }
+        # link:   { type: link }                  # RFC 8288 Link header; or { type: link, source: body, next_url: /links/next }
+        max_pages: 100
+        max_records: 100000
+        on_limit: fail                            # fail | truncate (index what was read; never deletes)
+        allow_empty: false                        # true: an empty full listing may delete everything indexed
+        since_param: updated_since                # the API's updated-since filter (incremental sync)
+        since_format: iso                         # iso | epoch | epoch_ms | date
+        item_path: /articles/{key}                # one record (targeted syncs and webhooks)
+        item_records: ''                          # pointer to the record in an item response
+    incremental:
+      enabled: true                               # only if `since_param` + `updated` are reliable for this API
+      lookback_seconds: 300
+      full_every: 24
+    sync: { interval_minutes: 30 }
+```
+
+- `${ENV}` references keep secrets out of the file: `webmind connectors add` warns about literal credentials, and
+  `connectors inspect`, `config show`, errors, status and logs never show them.
+- Pointers are JSON pointers relative to a record (`/author/name`, `/tags/0`); a missing value is empty text.
+- `limit_exceeded`, `pagination_loop` and the other failure categories are described in the connector guide.
+
 An **access rule** is `{visibility: public}` or `{visibility: restricted, roles: [...],
 attributes: {key: value|[values]}}`. Restricted with no roles/attributes means "any signed-in
 user of the tenant". A user needs one listed role and every listed attribute.

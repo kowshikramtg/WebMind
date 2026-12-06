@@ -1,0 +1,38 @@
+# A REST API source. Add it with:   webmind connectors add --from-file rest-source.yaml
+# Credentials are environment references (${...}); the value never appears in configuration output.
+id: kb-api
+type: rest
+base_url: http://127.0.0.1:8099/v1        # https://api.example.com/v1 for a real API (plain http: local APIs only)
+auth:
+  type: bearer                            # api_key | bearer | basic | oauth2_client_credentials
+  token: ${MOCK_API_TOKEN}
+timeout_seconds: 15
+max_response_bytes: 2000000
+retry: { max_retries: 3, backoff_seconds: 0.5, max_retry_after_seconds: 30 }
+access: { visibility: restricted, roles: [employee] }       # WebMind decides who can read the data
+path_rules:
+  - { pattern: "^articles/", access: { visibility: public } }
+endpoints:
+  - id: articles                           # resource URIs are articles/<id>
+    path: /articles
+    records: /data                         # JSON pointer to the list of records
+    key: /id                               # unique id of a record
+    title: /title
+    content: [/body]                       # only these values are indexed
+    fields: { team: /team, visibility: /visibility }
+    labels: { team: /team }                # usable in G2 conditions (resource.label)
+    updated: /updated_at
+    url: https://kb.example.com/articles/{key}
+    item_path: /articles/{key}             # enables targeted syncs (webhooks)
+    pagination:
+      type: cursor
+      cursor_param: cursor
+      next_cursor: /next_cursor            # null/absent ends the listing
+      size_param: limit
+      size: 10
+    since_param: updated_since             # the API's change filter (incremental sync below)
+incremental:
+  enabled: true                            # only because `updated_since` is reliable for this API
+  lookback_seconds: 300
+  full_every: 24                           # every 24th sync is a full one that also removes deleted records
+sync: { interval_minutes: 30 }

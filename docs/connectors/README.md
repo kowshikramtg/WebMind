@@ -31,6 +31,7 @@ class SourceConnector(ABC):
     async def confirm_missing(self, uri) -> bool                   # default False: never delete on doubt
     def resume(self, checkpoint: dict | None) -> None              # optional: incremental connectors
     def checkpoint(self) -> dict | None                            # optional: incremental connectors
+    def diagnostics(self) -> dict | None                           # optional: credential-free progress, stored in the job's stats
     async def check(self) -> list[HealthCheck]                     # read-only health check
     async def aclose(self) -> None
 ```
@@ -66,6 +67,7 @@ Capabilities describe the type to operators. The engine's behaviour follows from
 | `website` | Sitemap and links, same host, robots.txt | ETag / Last-Modified (HTTP 304) | Confirmed per URL (404/410) | SSRF-guarded client, validated redirects, no proxies; see configuration.md |
 | `filesystem` | Glob patterns under `path` | mtime/size | Full listing | No symlink escapes, hidden files skipped |
 | `database` | Rows of configured tables (keyset pagination) | Row hash; optional `updated` watermark | Full listing (incremental syncs defer them) | Read-only connection, no SQL text from configuration |
+| `rest` | Records of configured JSON endpoints (page, offset, cursor or link pagination) | Record hash; optional `since_param` + `updated` watermark | Complete full listings only (incremental syncs defer them) | Guarded client, API-host-only requests, bounded retries; see [REST API connector](#rest-api-connector) |
 
 ### The database connector
 
@@ -89,6 +91,116 @@ Capabilities describe the type to operators. The engine's behaviour follows from
   - **Enable it only if `updated` is set on every insert and update.** `lookback_seconds` absorbs transactions that commit after rows with later timestamps.
   - If the column's values are not timestamps or numbers (e.g. SQLite `TEXT` columns), no checkpoint is recorded and every sync stays full. `connectors status` shows the mode of the last sync.
 - **Database sources vs datasets.** A `database` *source* copies rows into the search index, for questions answered from text. A `dataset` is queried live through the analytics compiler, for numbers, charts and exports. The same table can be both.
+
+## REST API connector
+
+Connects an authenticated REST/JSON API through configuration only (no code, no provider-specific core logic).
+Configuration reference: [configuration.md § REST API sources](../configuration.md#rest-api-sources). A runnable
+example with a mock API: [`examples/rest-api/`](../../examples/rest-api/README.md).
+
+### Layers and boundaries
+
+| Layer | Module | Owns |
+| --- | --- | --- |
+| HTTP transport | `rest_transport.py` | The guarded client, authentication, retries and backoff, size/time limits, redirects, failure categories |
+| Pagination | `rest_pagination.py` | Page/size, offset/limit, cursor and Link/URL strategies and their end conditions |
+| Endpoint configuration and mapping | `rest.py` | Paths, parameters, JSON-pointer mapping of a record to a document, checkpoints |
+| Synchronization | WebMind's engine (unchanged) | Leases, jobs, recovery, deletion, checkpoint storage, ingestion, identity and authorization |
+
+An endpoint's `records` pointer selects the list in the response, `key` the unique id of a record, and `title`,
+`content`, `fields`, `labels` and `updated` the values to use. **Only mapped values are indexed.** Everything else in a
+response is ignored.
+
+### Security model
+
+- **One API host.**
+  - Every request, redirect and pagination link must target the configured host and port; anything else is refused as `blocked` before any request is sent.
+  - Redirects are followed manually (at most `max_redirects`, GET only), and https never downgrades to http.
+  - **Credentials are attached per request, only after the URL is validated.** They can never be forwarded to another host.
+- **Network policy.** Connections go through the crawler's address guard: they resolve, validate and pin the address, so DNS rebinding and mixed public/private answers are refused. Private, loopback and link-local targets need `allow_private_network` (or an `http(s)://localhost`/private-IP `base_url`). Proxy environment variables and unix sockets are ignored.
+- **Not a proxy.**
+  - URLs are built from configuration: `base_url` plus a validated plain `path`. Queries come only from declared `params` and the pagination strategy, never from a response (except a same-host pagination link).
+  - Methods are `GET`, or `POST` only with `read_only_post: true` for query-style APIs.
+  - Credential-like parameter names and `Authorization`/`Cookie`/`Host` headers are rejected: credentials belong in `auth`.
+- **Authentication.**
+  - Supported methods: `api_key` (header or query), `bearer`, `basic` and `oauth2_client_credentials`.
+  - OAuth tokens live in memory only. The token endpoint must be the API's own origin or a host in `auth_hosts`, and the client secret goes only there.
+  - A `401` on an OAuth token triggers one refresh, then fails as `auth`.
+  - Secrets are `SecretStr`: masked in configuration output, redacted from errors, job records, status and logs. Request URLs are stripped of query strings before they reach logs (an API key in the query never appears there), and error messages contain only a category, status code and `host/path`.
+- **Identity and governance.**
+  - A response cannot select a tenant, source or URI prefix: resources are `<endpoint id>/<quoted key>` inside the source's tenant, and keys are quoted, so `../` stays inert.
+  - Values are HTML-escaped, so a record cannot forge `webmind:*` metadata. `acl_users`/`acl_groups` pointers (policy model 2) can only **narrow** access.
+  - Source `access`, `path_rules`, G1 identity and G2/G3 policy apply exactly as for any other source.
+
+### Reliability and failure categories
+
+Failures are bounded and categorized; the category prefixes every error (`[auth] ...`) and counts in the diagnostics.
+
+| Category | Cause | Retried? |
+| --- | --- | --- |
+| `rate_limited` | HTTP 429 | Yes, honoring `Retry-After` (seconds or date) up to `retry.max_retry_after_seconds`; a longer value fails instead of sleeping. Safe for any method |
+| `server_error` | 500, 502, 503, 504 (other 5xx: not retried) | GET only |
+| `timeout`, `connection` | Deadline per attempt (`timeout_seconds`), DNS, refused, reset | GET only |
+| `auth` | 401/403, or the token endpoint refused | No (OAuth: one token refresh) |
+| `blocked` | Host, redirect, address or downgrade refused by policy | No |
+| `invalid_response` | Not JSON, wrong content type, `records` is not a list | No |
+| `limit_exceeded` | `max_response_bytes`, `max_requests`, `max_pages`/`max_records` (with `on_limit: fail`) | No |
+| `pagination_loop` | Repeated cursor/link/page, or consecutive identical pages | No |
+| `not_found`, `client_error` | 404, other 4xx | No |
+
+Retries use exponential backoff with jitter (`retry.backoff_seconds`, capped by `retry.max_backoff_seconds`) and stop
+after `retry.max_retries`. A sync also has a total `max_requests` budget, counting retries.
+
+### Pagination
+
+| `pagination.type` | Request parameters | The listing ends when |
+| --- | --- | --- |
+| `none` | none | the single response is read |
+| `page` | `page_param` (from `start`), `size_param` | an empty page |
+| `offset` | `offset_param`, `limit_param` | an empty page |
+| `cursor` | `cursor_param`, taken from the `next_cursor` pointer of the previous response | the cursor is null, empty or absent |
+| `link` | the next URL, from a `Link: <...>; rel="next"` header or a body pointer | there is no next link |
+
+- **Extra end conditions** (explicit; never guessed): `has_more` (pointer to a boolean), `total` (pointer to a count) and, only if the API pages exactly, `stop_on_short_page`.
+- **Loop guards:** a repeated cursor/link/page, or two identical consecutive pages (an API ignoring the page parameter), fails as `pagination_loop`. `max_pages` and `max_records` bound every listing.
+
+### Synchronization semantics
+
+- **Identity and duplicates.** URIs are `<endpoint id>/<key>` per source and tenant, so identical keys in two endpoints are two resources. If a listing returns a key twice, the first record wins and `duplicates` is counted in the diagnostics. Records without a usable key (missing, boolean, over 256 characters) are skipped and counted.
+- **Updates.** Each record is hashed over its mapped content; unchanged records are not re-ingested, and changed ones create a new version.
+- **Deletion.**
+  - Only a **complete full listing**, where every endpoint ended on an explicit end condition, deletes unseen resources.
+  - A failed, interrupted or truncated (`on_limit: truncate`) listing never deletes anything.
+  - A full listing that returns **no records at all** for an endpoint that already has indexed resources is treated as incomplete (an outage or a revoked permission answering `200 []`) and deletes nothing, unless `allow_empty: true`.
+- **Incremental sync** exists only where you declare reliable provider change tracking: `since_param` (the API's updated-since filter) plus an `updated` pointer, with `incremental.enabled`.
+  - It reads records changed since `checkpoint − lookback_seconds`. The checkpoint is the highest `updated` value of the last fully successful sync.
+  - Incremental syncs never delete. Every `full_every`-th sync is a full one that reconciles deletions.
+  - Failed, partial and truncated syncs never advance the checkpoint, so the next sync repeats from the previous one. A configuration change discards it.
+  - **If the API has no reliable change filter, leave `incremental` off.** Syncs are then full, which is always safe: unchanged records are recognized by hash.
+- **Targeted syncs (webhooks).** `item_path` (for example `/articles/{key}`) enables `POST /v1/webhooks/{source_id}` with URIs: each record is re-read; a 404 deletes it. Without `item_path`, targeted syncs report an error and nothing is changed.
+
+### Operations
+
+```bash
+webmind connectors add --from-file rest-source.yaml
+webmind connectors test --id kb-api        # token fetch (OAuth), then page 1 of each endpoint: status, shape, auth
+webmind sync --source kb-api
+webmind connectors status --id kb-api      # health, mode, requests/retries, pages per endpoint, failures by category
+```
+
+`connectors status` and `GET /v1/sync/status` include the job's `diagnostics`: `requests`, `retries`, `rate_limit_waits`,
+`waited_seconds`, `failures` (by category), `last_status`, per-endpoint `pages`, `records`, `duplicates`, `skipped`,
+`stopped` (why paging ended) and, after a failure, `failed_at` (endpoint, page, category). They never contain
+credentials, URLs with queries, or response bodies.
+
+### Connecting a generic API (checklist)
+
+1. Read the API's authentication, list endpoint(s), pagination style and change filter.
+2. Write the source (see the example): `base_url`, `auth` with `${ENV}` references, and one `endpoints[]` entry per list endpoint with the JSON pointers for `key`, `title` and `content`.
+3. `webmind connectors add --from-file ... --dry-run`, then add it. Run `connectors test` and read the per-endpoint result.
+4. Run `webmind sync --source ...` and check `connectors status` (pages, duplicates, skipped records).
+5. Decide the access model (`access`, `path_rules`, `labels`, optional `acl_*`) and verify it with `webmind policy explain`.
+6. Enable `incremental` only if the API's updated-since filter is reliable; add `item_path` if you want webhooks.
 
 ## Lifecycle (CLI)
 
@@ -193,4 +305,4 @@ Rules:
 - **Plugins.** A plugin cannot replace a built-in type. A plugin that fails to load is reported by `connectors types` and named in "unknown source type" errors; other types keep working.
 - **Tests:** new, changed, deleted and unchanged resources; failures (`error`, exceptions mid-listing); truncated discovery; checkpoints (never advanced by failed syncs); credential masking; tenant isolation. `tests/integration/test_integration_platform.py` shows each against the built-ins and a test plugin.
 
-Not yet built-in: REST/HTTP-JSON, SaaS and object-store (S3) types. They are meant to be written against this contract, as built-ins or plugins.
+Not built in: SaaS-specific and object-store (S3) types. Most REST-based SaaS integrations should need only a `rest` source configuration; anything else is written against this contract, as a built-in or a plugin.

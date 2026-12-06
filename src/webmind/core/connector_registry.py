@@ -103,6 +103,17 @@ _BUILTINS = (
         check_config="webmind.ingestion.connectors.database:check_config",
         builtin=True,
     ),
+    ConnectorType(
+        "rest",
+        "Index records of a REST/JSON API (configured endpoints, auth, pagination), read-only through a guarded client",
+        "webmind.ingestion.connectors.rest:RestSourceConfig",
+        "webmind.ingestion.connectors.rest:RestConnector.from_config",
+        ConnectorCapabilities(
+            deletions="full_listing", conditional_fetch=True, incremental=True, webhooks=True, network=True
+        ),
+        check_config="webmind.ingestion.connectors.rest:check_config",
+        builtin=True,
+    ),
 )
 
 _lock = threading.Lock()

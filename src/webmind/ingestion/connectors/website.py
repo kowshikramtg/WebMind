@@ -77,9 +77,14 @@ def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 def private_network_allowed(cfg: WebsiteSourceConfig) -> bool:
     """Explicit ``allow_private_network``, else allowed only when the configured URL itself names
     localhost or a non-public IP literal (an operator's explicit choice of an internal site)."""
-    if cfg.allow_private_network is not None:
-        return cfg.allow_private_network
-    host = (urlparse(cfg.url).hostname or "").lower().rstrip(".")
+    return private_network_allowed_for(cfg.url, cfg.allow_private_network)
+
+
+def private_network_allowed_for(url: str, explicit: bool | None) -> bool:
+    """The same policy for any connector that talks to one configured URL (REST sources use it too)."""
+    if explicit is not None:
+        return explicit
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
@@ -150,15 +155,23 @@ def guarded_client(cfg: WebsiteSourceConfig, resolver: Resolver | None = None) -
 
     Proxy environment variables are ignored (``trust_env=False``): through a proxy the destination
     address could not be validated."""
+    return guarded_http_client(
+        allow_private=private_network_allowed(cfg), timeout=cfg.timeout_seconds, resolver=resolver
+    )
+
+
+def guarded_http_client(*, allow_private: bool, timeout: float, resolver: Resolver | None = None) -> httpx.AsyncClient:
+    """The guarded client for any connector: every connection is resolved, validated against the address policy and
+    pinned; redirects are never followed by the client (callers validate every hop); no proxies."""
     transport = httpx.AsyncHTTPTransport(trust_env=False)
     pool = getattr(transport, "_pool", None)
     inner = getattr(pool, "_network_backend", None)
     if not isinstance(inner, httpcore.AsyncNetworkBackend):  # pragma: no cover - httpx internals changed
         raise RuntimeError("cannot enforce the crawler network policy with this httpx version; refusing to crawl")
     pool._network_backend = GuardedNetworkBackend(  # type: ignore[union-attr]
-        inner, AddressPolicy(allow_private=private_network_allowed(cfg)), resolver
+        inner, AddressPolicy(allow_private=allow_private), resolver
     )
-    return httpx.AsyncClient(timeout=cfg.timeout_seconds, follow_redirects=False, trust_env=False, transport=transport)
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport)
 
 
 class WebsiteConnector(SourceConnector):

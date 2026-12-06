@@ -1,0 +1,19 @@
+# Minimal configuration for the REST connector example (see README.md). Paths are relative to this file.
+app: { name: rest-api-example, environment: development, data_dir: ./data }
+server: { host: 127.0.0.1, port: 8081, admin_api_key: "${WEBMIND_ADMIN_API_KEY:-}" }
+database: { url: "sqlite:///./data/webmind.db", auto_migrate: true }
+object_store: { provider: local, path: ./data/objects }
+llm: { provider: none }
+embeddings: { provider: hashing }
+policy_model: 2                            # row ACLs and G2 conditions
+security:
+  authentication:
+    mode: host_application
+    allow_anonymous: true
+    anonymous_roles: [public]
+    jwt: { algorithms: [HS256], secret: "${WEBMIND_JWT_SECRET}" }
+  roles:
+    public: { capabilities: [chat, search, navigate, "documents:read"] }
+    employee: { inherits: [public] }
+    admin: { inherits: [employee], capabilities: ["sync:status"] }
+sources: []

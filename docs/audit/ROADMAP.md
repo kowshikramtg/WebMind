@@ -131,7 +131,7 @@ Effort sizes: S ≤ 2 days · M ≤ 1 week · L ≤ 3 weeks (one engineer).
   - Unknown types still fail validation with a clear message.
 
 ### P1-4 Database-rows and HTTP-JSON sources · LB · M
-> **Status (2026-12-05):** the `database` source is done (read-only connection, configured tables instead of free SQL, column mapping, `updated` watermark with lookback and periodic full reconciliation, row ACL/label columns; SQLite and PostgreSQL tested). `http_json` is not implemented.
+> **Status (2026-12-05):** the `database` source is done (read-only connection, configured tables instead of free SQL, column mapping, `updated` watermark with lookback and periodic full reconciliation, row ACL/label columns; SQLite and PostgreSQL tested). The `http_json` source is delivered as the generic `rest` connector (V2.1, 2026-12-06): configured endpoints, bearer/API-key/basic/OAuth2 auth, four pagination strategies, bounded retries, `updated`-watermark incremental sync, row ACL pointers, under the V1 address policy. See `docs/connectors/README.md`.
 
 - **Current:** missing. SQL is analytics-only.
 - **Rationale:** "dynamic data platforms" (catalogs, course listings, directories) are a primary audience.

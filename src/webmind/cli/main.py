@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -992,6 +993,17 @@ def cmd_connectors(args: argparse.Namespace) -> int:
                 f"{'':20} resources={x['resources']}"
                 + ("  running: " + str(x["running"]["job_id"]) if x["running"] else "")
             )
+            diag = (job.get("stats") or {}).get("diagnostics")
+            if diag:  # connector progress (credential-free by construction)
+                bits = [f"{k}={diag[k]}" for k in ("requests", "retries") if k in diag]
+                if diag.get("failures"):
+                    bits.append(f"failures={diag['failures']}")
+                if diag.get("failed_at"):
+                    bits.append(f"failed_at={diag['failed_at']}")
+                pages = {k: v.get("pages") for k, v in (diag.get("endpoints") or {}).items() if isinstance(v, dict)}
+                if pages:
+                    bits.append(f"pages={pages}")
+                print(f"{'':20} " + " ".join(bits))
             if job.get("error"):
                 print(f"{'':20} error: {job['error'][:300]}")
         return 1 if failing else 0
@@ -1002,6 +1014,29 @@ def _need_id(args: argparse.Namespace) -> str:
     if not args.id:
         raise SystemExit(f"--id is required for `connectors {args.action}`")
     return args.id
+
+
+_SECRET_KEY = re.compile(r"(secret|password|passwd|token|api_key|apikey)$", re.I)
+
+
+def _literal_secrets(value: Any, path: str = "") -> list[str]:
+    """Paths of secret-looking settings (and auth `value`/`headers`) given as literals instead of ${ENV} references."""
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{path}.{key}" if path else str(key)
+            if isinstance(item, str):
+                secretish = (
+                    bool(_SECRET_KEY.search(str(key))) or (path == "auth" and key == "value") or path == "headers"
+                )
+                if secretish and "${" not in item and item:
+                    found.append(here)
+            else:
+                found += _literal_secrets(item, here)
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            found += _literal_secrets(item, f"{path}[{i}]")
+    return found
 
 
 def _connectors_add(args: argparse.Namespace, service: Any) -> int:
@@ -1040,9 +1075,7 @@ def _connectors_add(args: argparse.Namespace, service: Any) -> int:
     if connector_registry.get(str(entry.get("type"))) is None:
         print(f"unknown source type {entry.get('type')!r} (see `webmind connectors types`)", file=sys.stderr)
         return 2
-    literal = [
-        k for k, v in entry.items() if k in ("password", "webhook_secret") and isinstance(v, str) and "${" not in v
-    ]
+    literal = _literal_secrets(entry)
     if literal:
         print(
             f"warning: {', '.join(literal)} is a literal value; prefer an environment reference like ${{DB_PASSWORD}}",
