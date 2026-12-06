@@ -227,6 +227,11 @@ webmind connectors remove --id kb [--purge] [--dry-run]
 
 ## Writing a connector type
 
+**Use the [Connector SDK](sdk.md)**: a versioned public API (`webmind.connector_sdk`), project scaffolding, contract tests,
+packaging, compatibility checks and the trust boundary. This section shows the underlying mechanism that the SDK builds on
+(the registry and the entry point); connectors written this way against internal modules keep working, load as
+`unversioned`, and should move to the SDK.
+
 A new type needs no change to WebMind's core: no union to extend and no dispatch to edit.
 
 ```python
@@ -305,4 +310,4 @@ Rules:
 - **Plugins.** A plugin cannot replace a built-in type. A plugin that fails to load is reported by `connectors types` and named in "unknown source type" errors; other types keep working.
 - **Tests:** new, changed, deleted and unchanged resources; failures (`error`, exceptions mid-listing); truncated discovery; checkpoints (never advanced by failed syncs); credential masking; tenant isolation. `tests/integration/test_integration_platform.py` shows each against the built-ins and a test plugin.
 
-Not built in: SaaS-specific and object-store (S3) types. Most REST-based SaaS integrations should need only a `rest` source configuration; anything else is written against this contract, as a built-in or a plugin.
+Not built in (write them with the [SDK](sdk.md)): SaaS-specific and object-store (S3) types. Most REST-based SaaS integrations should need only a `rest` source configuration; anything else is written against this contract, as a built-in or a plugin.

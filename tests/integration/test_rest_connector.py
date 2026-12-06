@@ -849,6 +849,7 @@ PG_URL = os.environ.get("WEBMIND_TEST_POSTGRES_URL")
 async def test_rest_sync_with_a_postgresql_index(demo_dir, api):
     from sqlalchemy import create_engine, text
 
+    sid = f"api{uuid.uuid4().hex[:8]}"  # unique: the shared public tables may hold rows of earlier runs
     schema = f"rest_{uuid.uuid4().hex[:10]}"
     admin = create_engine(PG_URL)
     with admin.begin() as c:
@@ -857,23 +858,24 @@ async def test_rest_sync_with_a_postgresql_index(demo_dir, api):
     ep = endpoint(since_param="updated_since", acl_users="/readers", pagination=PAGING["cursor"])
     api.api.mode = "cursor"
     api.api.records[1]["readers"] = ["alice"]
-    src = source(api, endpoints=[ep], incremental={"enabled": True, "lookback_seconds": 0, "full_every": 2})
+    src = source(api, sid=sid, endpoints=[ep], incremental={"enabled": True, "lookback_seconds": 0, "full_every": 2})
     data = sync_cfg(demo_dir, src)
     sep = "&" if "?" in PG_URL else "?"
     data["database"]["url"] = f"{PG_URL}{sep}options=-csearch_path%3D{schema},public"
     rt = await make(demo_dir, data, sync=False)
     try:
-        (r1,) = await rt.sync("api")
+        (r1,) = await rt.sync(sid)
         assert (r1.status, r1.mode, r1.new) == ("succeeded", "full", 7), r1.error_samples
-        assert visible(rt, who(rt, "bob")) == {f"api:articles/{i}" for i in range(1, 8) if i != 2}
+        assert visible(rt, who(rt, "bob")) == {f"{sid}:articles/{i}" for i in range(1, 8) if i != 2}
         api.api.records[0]["updated_at"] = "2026-12-06T00:00:00Z"
         api.api.records[0]["body"] = "Edited on PG."
-        (r2,) = await rt.sync("api")
+        (r2,) = await rt.sync(sid)
         assert (r2.mode, r2.changed) == ("incremental", 1)
         api.api.records.pop()
-        (r3,) = await rt.sync("api")
+        (r3,) = await rt.sync(sid)
         assert (r3.mode, r3.deleted) == ("full", 1)
     finally:
+        await rt.sync_engine.purge_source("default", sid)
         await rt.close()
         with admin.begin() as c:
             c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

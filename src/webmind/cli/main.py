@@ -864,6 +864,9 @@ def cmd_connectors(args: argparse.Namespace) -> int:
                             "type": t.type,
                             "description": t.description,
                             "origin": t.origin,
+                            "version": t.version or None,
+                            "sdk_api": t.sdk_api,
+                            "compat": "built-in" if t.builtin else t.compat,
                             "capabilities": t.capabilities.__dict__,
                         }
                         for t in types
@@ -873,7 +876,9 @@ def cmd_connectors(args: argparse.Namespace) -> int:
             )
             return 0
         for t in types:
-            print(f"{t.type:12} {t.description}\n{'':12} {_caps(t)} ({t.origin})")
+            ver = f" {t.version}" if t.version else ""
+            note = " [no sdk_api declared]" if not t.builtin and t.compat == "unversioned" else ""
+            print(f"{t.type:12} {t.description}\n{'':12} {_caps(t)} ({t.origin}{ver}){note}")
         for name, err in connector_registry.plugin_errors().items():
             print(f"plugin {name} failed to load: {err}", file=sys.stderr)
         return 0
@@ -1381,6 +1386,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wait", type=float, help="`remove --purge`: seconds to wait for a running sync")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_connectors)
+
+    from webmind.connector_sdk.cli import add_parser as add_connector_sdk_parser
+
+    add_connector_sdk_parser(sub)  # `webmind connector ...`: developer tooling (no configuration file needed)
 
     sp = with_config(sub.add_parser("token", help="mint a test user token (development)"))
     sp.add_argument("--user", required=True)

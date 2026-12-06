@@ -1,0 +1,143 @@
+"""The `__NAME__` connector. Depends on `webmind.connector_sdk` only."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator
+from typing import Any, Literal
+
+from pydantic import field_validator
+
+from webmind.connector_sdk import (
+    ClassifiedError,
+    Connector,
+    ConnectorCapabilities,
+    ConnectorConfig,
+    Field,
+    HealthCheck,
+    InvalidResponse,
+    JsonApi,
+    PreviousState,
+    ResourceRef,
+    RetryPolicy,
+    SecretStr,
+    connector_type,
+    failed,
+    fetched,
+    missing,
+    redact,
+    render_document,
+    unchanged,
+)
+
+SDK_API = "__SDK__"  # the SDK API version this connector was built and tested against: keep it a literal
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")  # provider data is untrusted: never build paths from raw ids
+BASE_URL = re.compile(r"^https?://[^/@?#\s]+(/[^?#\s]*)?$")
+
+
+class __CLASS__Config(ConnectorConfig):
+    """Configuration of a `__NAME__` source. ``id``, ``tenant``, ``access``, ``path_rules`` and ``sync`` are inherited
+    and always decided by the operator, never by the provider."""
+
+    type: Literal["__NAME__"]
+    base_url: str
+    token: SecretStr  # SecretStr: masked in every configuration output and redacted from errors
+    allow_private_network: bool = False  # off: loopback/private addresses are refused (SSRF protection)
+    timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    max_retries: int = Field(default=3, ge=0, le=10)
+    backoff_seconds: float = Field(default=0.5, ge=0, le=30)
+    page_size: int = Field(default=50, ge=1, le=500)
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        if not BASE_URL.match(value):
+            raise ValueError("base_url must be an http(s) URL without credentials, query or fragment")
+        return value.rstrip("/")
+
+
+class __CLASS__Connector(Connector):
+    def __init__(self, config: __CLASS__Config, context) -> None:
+        super().__init__(config, context)
+        # JsonApi sends requests only to base_url, refuses private addresses unless allowed, retries 429/5xx with
+        # backoff, never retries auth failures, limits response sizes and keeps credentials out of errors.
+        self.api = JsonApi(
+            config.base_url,
+            headers={"Authorization": f"Bearer {config.token.get_secret_value()}"},
+            allow_private_network=config.allow_private_network,
+            timeout_seconds=config.timeout_seconds,
+            retry=RetryPolicy(max_retries=config.max_retries, backoff_seconds=config.backoff_seconds),
+        )
+        self._records = 0
+
+    async def discover(self) -> AsyncIterator[ResourceRef]:
+        self.discovery_complete = False
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            page = await self.api.get("/items", {"limit": self.config.page_size, **({"cursor": cursor} if cursor else {})})
+            items = page.get("items") if isinstance(page, dict) else None
+            if not isinstance(items, list):
+                raise InvalidResponse("expected an object with an `items` list")
+            for item in items:
+                key = str(item.get("id", "")) if isinstance(item, dict) else ""
+                if not SAFE_ID.match(key):
+                    continue  # skip what we cannot address safely
+                self._records += 1
+                yield ResourceRef(uri=key, title=str(item.get("title") or key)[:300], change_hint=str(item.get("updated_at") or ""))
+            cursor = page.get("next")
+            if not cursor:
+                break
+            if cursor in seen_cursors:  # a provider that repeats a cursor would loop forever
+                raise InvalidResponse("the provider repeated a pagination cursor")
+            seen_cursors.add(str(cursor))
+        self.discovery_complete = True  # reached the end of the listing: the engine may delete what is not listed
+
+    async def fetch(self, ref: ResourceRef, previous: PreviousState | None = None):
+        if previous is not None and ref.change_hint and previous.change_hint == ref.change_hint:
+            return unchanged(ref)
+        if not SAFE_ID.match(ref.uri):
+            return failed(ref, "not a valid resource id")
+        try:
+            item = await self.api.get(f"/items/{ref.uri}")
+        except ClassifiedError as exc:
+            if exc.category == "not_found":
+                return missing(ref)  # definitive absence: the engine deletes it
+            return failed(ref, str(exc))  # anything else keeps the indexed version
+        if not isinstance(item, dict):
+            return failed(ref, "unexpected item format")
+        html = render_document(  # values are HTML-escaped: provider data cannot inject markup or access metadata
+            str(item.get("title") or ref.uri),
+            fields=[("Author", str(item.get("author") or ""))],
+            content=[str(item.get("body") or "")],
+        )
+        url = item.get("url")
+        return fetched(ref, html, public_url=url if isinstance(url, str) else None, change_hint=str(item.get("updated_at") or ""))
+
+    async def check(self) -> list[HealthCheck]:
+        try:
+            await self.api.get("/items", {"limit": 1})
+            return [HealthCheck("api", True, "reachable, token accepted")]
+        except Exception as exc:
+            return [HealthCheck("api", False, redact(self.config, str(exc))[:300])]
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {**self.api.snapshot(), "records": self._records}
+
+    async def aclose(self) -> None:
+        await self.api.aclose()
+
+
+def connector_types():
+    """Entry point: the connector types this package provides."""
+    return [
+        connector_type(
+            "__NAME__",
+            description="__DESCRIPTION__",
+            config=__CLASS__Config,
+            connector=__CLASS__Connector,
+            sdk_api=SDK_API,
+            version="0.1.0",
+            capabilities=ConnectorCapabilities(deletions="full_listing", conditional_fetch=True, webhooks=True, network=True),
+        )
+    ]

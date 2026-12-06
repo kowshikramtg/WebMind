@@ -335,9 +335,8 @@ class RestTransport:
         self.counters.requests += 1
         self._last_request = time.monotonic()
         try:
-            async with asyncio.timeout(self.timeout):
-                return await self._send(method, url, params, body)
-        except TimeoutError:
+            return await asyncio.wait_for(self._send(method, url, params, body), self.timeout)  # 3.10-compatible
+        except asyncio.TimeoutError:
             raise RestError("timeout", f"no complete response within {self.timeout:g}s from {safe_url(url)}") from None
 
     async def _send(self, method: str, url: str, params: dict[str, Any] | None, body: dict[str, Any] | None):

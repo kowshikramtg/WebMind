@@ -1,0 +1,26 @@
+# __DIST__
+
+A WebMind connector for `__NAME__` sources, built on the public Connector SDK (`webmind.connector_sdk`, API __SDK__).
+
+```bash
+pip install -e ".[test]"             # installs the connector through the `webmind.connectors` entry point
+pytest                                # contract tests against the bundled test provider (no network)
+webmind connector check .             # validate metadata and compatibility
+webmind connector info                # `__NAME__` is listed with its version and SDK API
+webmind connector package .           # build a wheel into ./dist
+```
+
+Use it in a WebMind configuration:
+
+```yaml
+sources:
+  - id: my-__NAME__
+    type: __NAME__
+    base_url: https://api.example.com/v1
+    token: ${__ENV___TOKEN}
+    access: {visibility: restricted, roles: [employee]}
+```
+
+Edit `src/__PKG__/connector.py`: adapt the configuration model, `discover()` and `fetch()` to your provider.
+Security notes for users of this package: it runs inside the WebMind process with its privileges (it is **not**
+sandboxed); install only packages you trust. See WebMind's `docs/connectors/sdk.md`.

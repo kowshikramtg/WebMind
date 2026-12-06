@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "webmind-connector-helpdesk"
+version = "0.1.0"
+description = "WebMind connector for a ticketing/helpdesk API (example of an external connector built on the public SDK)"
+requires-python = ">=3.10"
+dependencies = ["webmind>=0.1.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+# The only link to WebMind: it discovers connector packages through this entry point.
+[project.entry-points."webmind.connectors"]
+helpdesk = "webmind_helpdesk:connector_types"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/webmind_helpdesk"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]

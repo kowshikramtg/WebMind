@@ -270,6 +270,15 @@ An **access rule** is `{visibility: public}` or `{visibility: restricted, roles:
 attributes: {key: value|[values]}}`. Restricted with no roles/attributes means "any signed-in
 user of the tenant". A user needs one listed role and every listed attribute.
 
+### Custom (plugin) source types
+
+Source types beyond the built-ins come from installed connector packages
+([Connector SDK](connectors/sdk.md)); their `sources[]` entries are validated by the package's own model. Plugins are
+Python code running inside WebMind with its privileges (not sandboxed). The environment variable
+`WEBMIND_CONNECTOR_PLUGINS` limits which installed plugins load: unset loads all, `none` loads none, and a
+comma-separated list (`acme,helpdesk`) loads only the plugins with those entry-point names. Built-in types are never
+affected. `webmind connector info` shows what is loaded, what was refused as incompatible and what the policy skipped.
+
 ## Datasets
 
 See [INTEGRATION.md §3.2](../INTEGRATION.md#32-structured-data-datasets). Column flags:

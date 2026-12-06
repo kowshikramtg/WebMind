@@ -259,3 +259,5 @@ P1-5 to P1-10 in parallel.
 A smaller launch, a **"0.2 core" without P1-3/P1-4**, is possible in about 4–5 weeks. It would ship a well-secured
 website/files assistant, but the config schema would then have to open up after users depend on it. This audit
 recommends including P1-3 in the first public release.
+
+**Connector Developer SDK (V2.2, 2026-12-06).** Third parties build, test, package and install connectors against `webmind.connector_sdk` without touching core; see `docs/connectors/sdk.md`. Remaining: out-of-process (isolated) connectors, a connector registry/index, per-source capability declarations.

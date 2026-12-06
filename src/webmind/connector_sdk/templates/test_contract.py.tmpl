@@ -1,0 +1,38 @@
+"""Contract tests: the connector against WebMind's SDK contract, using the local test provider."""
+
+import pytest
+from provider import TOKEN, Provider
+
+from __PKG__ import connector_types
+from webmind.connector_sdk.testing import assert_contract, check_connector
+
+
+@pytest.fixture
+def provider():
+    with Provider() as p:
+        yield p
+
+
+def source(provider: Provider, **extra) -> dict:
+    return {
+        "id": "demo",
+        "type": "__NAME__",
+        "base_url": provider.url,
+        "token": TOKEN,
+        "allow_private_network": True,  # the test provider listens on loopback
+        "backoff_seconds": 0.01,
+        "page_size": 2,
+        **extra,
+    }
+
+
+def test_the_connector_satisfies_the_sdk_contract(provider):
+    (spec,) = connector_types()
+    report = check_connector(spec, source(provider), failure=provider.down)
+    assert_contract(report)
+
+
+def test_the_token_is_not_accepted_when_wrong(provider):
+    (spec,) = connector_types()
+    report = check_connector(spec, source(provider, token="wrong-token-0000"))
+    assert not report.ok  # discovery fails with an auth error: the contract suite reports it

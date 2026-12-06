@@ -13,10 +13,12 @@ index consistent and the next run resumes by fingerprint comparison.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import time
+import traceback
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -29,6 +31,13 @@ from webmind.core.config import SourceConfig, WebMindConfig
 from webmind.core.errors import ConnectorError
 from webmind.ingestion.chunking import chunk_document, embedding_text
 from webmind.ingestion.connectors.base import FetchResult, PreviousState, ResourceRef, SourceConnector, redact
+from webmind.ingestion.connectors.boundary import (
+    FETCH_TIMEOUT_SECONDS,
+    clean_checkpoint,
+    clean_diagnostics,
+    uri_problem,
+    vet_result,
+)
 from webmind.ingestion.parsers import detect_kind, parse_document
 from webmind.providers.base import EmbeddingProvider
 from webmind.storage.database import Database
@@ -292,6 +301,11 @@ class SyncEngine:
                 async for ref in connector.discover():
                     lease.check()
                     report.discovered += 1
+                    if (problem := uri_problem(getattr(ref, "uri", None))) is not None:
+                        report.errors += 1  # untrusted connector output: skipped, never stored
+                        if len(report.error_samples) < 10:
+                            report.error_samples.append(redact(source, problem)[:200])
+                        continue
                     seen.add(ref.uri)
                     await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
                 report.mode = "incremental" if connector.changes_only else "full"
@@ -307,25 +321,28 @@ class SyncEngine:
                         report.deleted += 1
             report.status = "partial" if report.errors else "succeeded"
             if report.status == "succeeded" and not uris:
-                state = connector.checkpoint()
+                state, why = clean_checkpoint(connector.checkpoint())
+                if why:  # not stored: the next sync is a full one
+                    log.warning("source %s: %s; the checkpoint is not stored", source.id, redact(source, why))
                 if state is not None:
                     report.checkpoint = {"config_hash": sha256_hex(source.model_dump_json().encode()), "state": state}
         except Exception as exc:
             report.status = "failed"
             report.errors += 1
             report.error_samples.append(redact(source, f"{type(exc).__name__}: {exc}")[:500])
-            # The message is redacted; the traceback only for unexpected errors (connector errors are credential-free).
-            log.error(
-                "sync of source %s failed: %s",
-                source.id,
-                redact(source, f"{type(exc).__name__}: {exc}")[:500],
-                exc_info=not isinstance(exc, ConnectorError),
-            )
+            # Everything logged is redacted, the traceback too: a connector (possibly a third-party plugin) may put a
+            # credential in an exception message. Connector errors are credential-free by contract: no traceback.
+            detail = redact(source, f"{type(exc).__name__}: {exc}")[:500]
+            if isinstance(exc, ConnectorError):
+                log.error("sync of source %s failed: %s", source.id, detail)
+            else:
+                trace = redact(source, "".join(traceback.format_exception(exc)))[-4000:]
+                log.error("sync of source %s failed: %s\n%s", source.id, detail, trace)
         finally:
             if report.status == "running":  # cancelled (shutdown) before finishing
                 report.status = "cancelled"
             try:
-                report.diagnostics = connector.diagnostics()
+                report.diagnostics = clean_diagnostics(source, connector.diagnostics())
             except Exception:  # diagnostics must never fail a sync
                 log.debug("diagnostics unavailable for source %s", source.id)
             if own_connector:
@@ -362,7 +379,12 @@ class SyncEngine:
         rebuild: bool,
     ) -> None:
         try:
-            result = await connector.fetch(ref, previous)
+            result = await asyncio.wait_for(connector.fetch(ref, previous), FETCH_TIMEOUT_SECONDS)
+            result = vet_result(ref, result, max_bytes=self.cfg.ingestion.max_document_bytes)
+        except asyncio.TimeoutError:
+            result = FetchResult(
+                status="error", uri=ref.uri, error=f"fetch took longer than {FETCH_TIMEOUT_SECONDS:g}s"
+            )
         except Exception as exc:  # connector bug — record and continue
             result = FetchResult(status="error", uri=ref.uri, error=f"{type(exc).__name__}: {exc}")
         if result.status == "not_modified":

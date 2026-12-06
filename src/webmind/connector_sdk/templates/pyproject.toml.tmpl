@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "__DIST__"
+version = "0.1.0"
+description = "__DESCRIPTION__"
+requires-python = ">=3.10"
+dependencies = ["webmind>=0.1.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+# WebMind discovers connector packages through this entry point (group "webmind.connectors").
+[project.entry-points."webmind.connectors"]
+__NAME__ = "__PKG__:connector_types"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/__PKG__"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
