@@ -78,6 +78,8 @@ class SyncReport:
     mode: str = "full"  # "full" or "incremental" (change-tracked listing; deletions wait for a full sync)
     diagnostics: dict[str, Any] | None = None  # connector progress details (never credentials)
     checkpoint: dict[str, Any] | None = None  # stored only when the whole sync succeeded under its lease
+    warnings: list[str] = field(default_factory=list)  # partial extraction (a page or sheet skipped ...); still indexed
+    warning_count: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items()}
@@ -141,6 +143,17 @@ def access_policy_fingerprint(source: SourceConfig, tenant: str) -> str:
         "path_rules": [r.model_dump(mode="json") for r in source.path_rules],
     }
     return sha256_hex(json.dumps(material, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _declared_metadata(source: SourceConfig, native: dict[str, Any]) -> dict[str, Any]:
+    """What a document says about itself that the source lets it say (``document_metadata`` of file sources). The
+    ACL can only narrow access; labels can feed policy conditions, so a source may refuse them or all of it."""
+    mode = getattr(source, "document_metadata", "trust")
+    if mode == "ignore":
+        return {}
+    if mode == "narrow":
+        return {k: v for k, v in native.items() if k == "acl"}
+    return native
 
 
 def _access_policy_key(tenant: str, source_id: str) -> str:
@@ -404,7 +417,7 @@ class SyncEngine:
             self._record_error(tenant, source.id, ref.uri, redact(source, result.error or "error"))
             return
         try:
-            outcome = await self._ingest(source, tenant, result, rebuild=rebuild)
+            outcome = await self._ingest(source, tenant, result, rebuild=rebuild, report=report)
         except Exception as exc:
             log.exception("failed to ingest %s", ref.uri)
             report.errors += 1
@@ -525,12 +538,27 @@ class SyncEngine:
             res.last_synced_at = utcnow()
         self.vectors.delete(chunk_ids)
 
-    async def _ingest(self, source: SourceConfig, tenant: str, result: FetchResult, *, rebuild: bool) -> str:
+    async def _ingest(
+        self,
+        source: SourceConfig,
+        tenant: str,
+        result: FetchResult,
+        *,
+        rebuild: bool,
+        report: SyncReport | None = None,
+    ) -> str:
         assert result.content is not None
         uri = result.uri
-        doc = parse_document(result.content, content_type=result.content_type, uri=uri)
+        # Parsing is CPU-bound and runs on untrusted files: keep the event loop (leases, other syncs) responsive.
+        doc = await asyncio.to_thread(parse_document, result.content, content_type=result.content_type, uri=uri)
         if doc is None:
             return "skipped"
+        if report is not None and doc.warnings:
+            report.warning_count += len(doc.warnings)
+            for w in doc.warnings:
+                if len(report.warnings) < 20:
+                    report.warnings.append(redact(source, f"{uri}: {w}")[:300])
+        native = _declared_metadata(source, doc.native)
         with self.db.session() as s:
             res = s.execute(
                 select(Resource).where(
@@ -560,7 +588,7 @@ class SyncEngine:
                 r.etag, r.last_modified, r.change_hint = result.etag, result.last_modified, result.change_hint
                 r.access = access  # current rule; never re-index just to change permissions
                 r.links = links
-                r.native = doc.native  # native ACL/labels can change without a text change
+                r.native = native  # native ACL/labels can change without a text change
                 r.error = None
             return "unchanged"
 
@@ -639,7 +667,7 @@ class SyncEngine:
             r.last_changed_at = now
             r.last_indexed_at = now
             r.links = links
-            r.native = doc.native
+            r.native = native
             r.error = None
             items = [(c.id, tenant, r.id, v) for c, v in zip(new_chunks, vectors, strict=True)]
             resource_id = r.id

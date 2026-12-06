@@ -205,6 +205,10 @@ def _print_reports(reports: list[Any]) -> int:
         )
         for e in d["error_samples"]:
             print(f"    ! {e}")
+        if d.get("warning_count"):
+            print(f"    {d['warning_count']} extraction warning(s) (indexed, but incomplete):")
+            for w in d.get("warnings") or []:
+                print(f"    ~ {w}")
         failed += d["status"] == "failed"
     return 1 if failed else 0
 
@@ -1008,6 +1012,13 @@ def cmd_connectors(args: argparse.Namespace) -> int:
                 pages = {k: v.get("pages") for k, v in (diag.get("endpoints") or {}).items() if isinstance(v, dict)}
                 if pages:
                     bits.append(f"pages={pages}")
+                if "files" in diag:  # file repositories
+                    bits.append(f"files={diag['files']}")
+                    for k in ("formats", "skipped", "unsupported", "renamed_detected"):
+                        if diag.get(k):
+                            bits.append(f"{k}={diag[k]}")
+                    if diag.get("complete_listing") is False:
+                        bits.append("listing=incomplete")
                 print(f"{'':20} " + " ".join(bits))
             if job.get("error"):
                 print(f"{'':20} error: {job['error'][:300]}")
@@ -1070,6 +1081,8 @@ def _connectors_add(args: argparse.Namespace, service: Any) -> int:
                 print("--path is required for filesystem sources", file=sys.stderr)
                 return 2
             entry["path"] = args.path
+            if args.pattern:
+                entry["patterns"] = args.pattern
         else:
             print(f"`{args.type}` sources take nested settings: use --from-file SOURCE.yaml", file=sys.stderr)
             return 2
@@ -1377,6 +1390,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--type", default="website", help="connector type for `add` (see `connectors types`)")
     sp.add_argument("--url")
     sp.add_argument("--path")
+    sp.add_argument(
+        "--pattern",
+        action="append",
+        help="`add --type filesystem`: a glob of files to index, repeatable (default: html, md, txt, pdf); "
+        'e.g. --pattern "**/*.docx" --pattern "**/*.xlsx"',
+    )
     sp.add_argument("--from-file", help="`add`: a YAML file with one source definition (any connector type)")
     sp.add_argument("--tenant")
     sp.add_argument("--visibility", choices=["public", "restricted"], default="public")

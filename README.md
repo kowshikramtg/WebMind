@@ -138,7 +138,7 @@ sources:                                    # unstructured content: pages, docum
       - pattern: "/staff/"
         access: { visibility: restricted, roles: [employee, admin] }
   - id: handbooks
-    type: filesystem                        # HTML, Markdown, TXT, PDF, DOCX
+    type: filesystem                        # HTML, Markdown, TXT, PDF, DOCX, XLSX, PPTX (see docs/connectors/files.md)
     path: ./content/handbooks
     base_url: https://intranet.example.org/handbooks
     access: { visibility: restricted, roles: [employee] }
@@ -356,7 +356,7 @@ the 32 live authorization checks that back it.
 | **SDKs** | Python server and in-process SDK (`webmind`), Python client and token helper (`webmind-client`), React (`@webmind/react`), dependency-free `<script>` widget, REST API |
 | **LLMs** | None (extractive), Ollama, any OpenAI-compatible endpoint (OpenAI, vLLM, LM Studio, llama.cpp, hosted providers), Anthropic Claude |
 | **Embeddings** | Built-in lexical hashing, Ollama, OpenAI-compatible, sentence-transformers |
-| **Content sources** | Websites (sitemap and links), local files: HTML, Markdown, TXT, PDF, DOCX |
+| **Content sources** | Websites (sitemap and links), local files: HTML, Markdown, TXT, PDF, DOCX, XLSX, PPTX |
 | **Structured sources** | SQLite, PostgreSQL, MySQL/MariaDB (read-only) |
 | **WebMind's own storage** | SQLite or PostgreSQL; `database` or `pgvector` vector store; local object store |
 | **Authentication** | Signed JWT from your app: HS256/384/512, RS256/384/512, ES256 |

@@ -101,10 +101,12 @@ _BUILTINS = (
     ),
     ConnectorType(
         "filesystem",
-        "Read files from a local directory (patterns, no symlink escapes)",
+        "Index a directory tree of documents (PDF, DOCX, XLSX, PPTX, Markdown, TXT, HTML): change detection, "
+        "renames and deletions, no traversal or symlink escapes",
         "webmind.core.config:FilesystemSourceConfig",
         "webmind.ingestion.connectors.filesystem:FilesystemConnector.from_config",
         ConnectorCapabilities(deletions="full_listing", conditional_fetch=True, webhooks=True),
+        check_config="webmind.ingestion.connectors.filesystem:check_config",
         builtin=True,
     ),
     ConnectorType(

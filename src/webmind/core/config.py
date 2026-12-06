@@ -140,6 +140,12 @@ class IngestionConfig(_Model):
     chunk_overlap: int = Field(default=150, ge=0, le=5_000)
     store_originals: bool = True
     max_document_bytes: int = Field(default=25 * 1024 * 1024, ge=1024)
+    file_roots: list[str] = Field(
+        default_factory=list,
+        description="Allow-list of directories `filesystem` sources may read from. Empty: any directory the server "
+        "process can read. When set, a source whose `path` (after resolving symlinks) is not inside one of them is "
+        "refused at validation and again at sync time.",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> IngestionConfig:
@@ -703,6 +709,32 @@ class FilesystemSourceConfig(_SourceBase):
     base_url: str | None = Field(
         default=None, description="Public URL that maps to `path`, used to build citation links"
     )
+    follow_symlinks: bool = Field(
+        default=True,
+        description="Index files that are symbolic links when their target stays inside `path` (and is not hidden or "
+        "excluded). Links that lead outside `path` are never followed. False: skip every symbolic link.",
+    )
+    allow_mass_deletion: bool = Field(
+        default=False,
+        description="By default a sync that would delete every indexed file, or more than half of at least ten, is "
+        "refused (an unmounted share or a wrong path looks like an empty folder). Set true to accept such a deletion.",
+    )
+    document_metadata: Literal["trust", "narrow", "ignore"] = Field(
+        default="trust",
+        description='What a document may declare about itself (HTML `<meta name="webmind:acl:*|webmind:label:*">`). '
+        "trust: its ACL narrows access and its labels feed policy conditions (the long-standing behaviour); "
+        "narrow: only the ACL is read (it can only restrict); ignore: nothing is read. Access is never granted by "
+        "a file's path, name or content: only by this source's `access`/`path_rules` and the policy.",
+    )
+
+    @field_validator("patterns", "exclude")
+    @classmethod
+    def _relative_patterns(cls, v: list[str]) -> list[str]:
+        for pat in v:
+            norm = pat.replace("\\", "/")
+            if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or ".." in norm.split("/"):
+                raise ValueError(f"pattern {pat!r} must be relative to `path` and must not contain '..'")
+        return v
 
 
 # Public names for connector types defined outside this module (plugins, ingestion/connectors/*).

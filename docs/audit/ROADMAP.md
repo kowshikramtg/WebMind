@@ -260,4 +260,6 @@ A smaller launch, a **"0.2 core" without P1-3/P1-4**, is possible in about 4–5
 website/files assistant, but the config schema would then have to open up after users depend on it. This audit
 recommends including P1-3 in the first public release.
 
+**File repository connector (V2.3, 2026-12-06).** The `filesystem` source indexes PDF, DOCX, XLSX, PPTX, Markdown, TXT and HTML trees with path identity, change/rename/deletion handling and filesystem boundaries; see `docs/connectors/files.md`. Remaining: remote repositories behind the `FileStore` boundary (S3-compatible storage, SharePoint/Drive shares), OCR, a filesystem watcher.
+
 **Connector Developer SDK (V2.2, 2026-12-06).** Third parties build, test, package and install connectors against `webmind.connector_sdk` without touching core; see `docs/connectors/sdk.md`. Remaining: out-of-process (isolated) connectors, a connector registry/index, per-source capability declarations.

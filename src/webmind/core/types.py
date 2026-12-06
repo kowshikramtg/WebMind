@@ -77,6 +77,9 @@ class ParsedDocument(BaseModel):
     content_type: str = "text/plain"
     # Native host metadata declared by the document itself (HTML <meta name="webmind:acl:*|webmind:label:*">).
     native: dict[str, Any] = Field(default_factory=dict)
+    # Extraction was partial or lossy (a page that could not be read, a truncated sheet, a hidden sheet skipped ...).
+    # The document is still indexed; the sync report lists the warnings so operators can see what is missing.
+    warnings: list[str] = Field(default_factory=list)
 
     @property
     def text(self) -> str:

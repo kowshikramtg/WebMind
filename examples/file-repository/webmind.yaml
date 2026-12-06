@@ -1,0 +1,38 @@
+# A file repository: a directory tree of PDF, DOCX, XLSX, PPTX, Markdown, TXT and HTML documents.
+# Run `python make_samples.py` first (it writes ./repository), then see README.md.
+app: { name: file-repository-example, environment: development, data_dir: ./data }
+server: { host: 127.0.0.1, port: 8082, admin_api_key: "${WEBMIND_ADMIN_API_KEY:-}" }
+database: { url: "sqlite:///./data/webmind.db", auto_migrate: true }
+object_store: { provider: local, path: ./data/objects }
+llm: { provider: none }
+embeddings: { provider: hashing }
+policy_model: 2
+ingestion:
+  max_document_bytes: 26214400            # 25 MB per file; larger files are reported, never indexed
+  file_roots: ["./repository"]            # optional allow-list: sources may only read inside these directories
+security:
+  authentication:
+    mode: host_application
+    allow_anonymous: true
+    anonymous_roles: [public]
+    jwt: { algorithms: [HS256], secret: "${WEBMIND_JWT_SECRET}" }
+  roles:
+    public: { capabilities: [chat, search, navigate, "documents:read"] }
+    employee: { inherits: [public] }
+    finance: { inherits: [employee] }
+    hr: { inherits: [employee] }
+    admin: { inherits: [finance, hr], capabilities: ["sync:status"] }
+sources:
+  - id: company-docs
+    type: filesystem
+    path: ./repository
+    patterns: ["**/*.pdf", "**/*.docx", "**/*.xlsx", "**/*.pptx", "**/*.md", "**/*.txt", "**/*.html"]
+    exclude: ["drafts/*"]
+    follow_symlinks: true                 # links that stay inside the repository; escapes are never followed
+    document_metadata: narrow             # HTML may restrict its own access, never grant itself anything
+    access: { visibility: restricted, roles: [employee] }          # the default: employees only
+    path_rules:                           # anchor with ^ so a folder named "public" deeper in the tree cannot match
+      - { pattern: "^public/", access: { visibility: public } }
+      - { pattern: "^finance/", access: { visibility: restricted, roles: [finance, admin] } }
+      - { pattern: "^hr/", access: { visibility: restricted, roles: [hr, admin] } }
+    sync: { interval_minutes: 15 }

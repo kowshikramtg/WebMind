@@ -91,7 +91,7 @@ sources:
     exclude: ["/search", "\\?print="]
     access: { visibility: public }
 
-  # Or index files directly (HTML, Markdown, TXT, PDF, DOCX)
+  # Or index files directly (HTML, Markdown, TXT, PDF, DOCX, XLSX, PPTX)
   - id: handbooks
     type: filesystem
     path: ./content/handbooks

@@ -142,8 +142,11 @@ sources:
 Removing a source from `sources:` hides its already-indexed content from every retrieval path immediately (after restart).
 The data stays on disk, so re-adding the source restores it without a re-sync.
 
-`filesystem` sources take `path`, `patterns` (globs), `exclude`, and `base_url` (public URL for
-citation links). Hidden files and anything resolving outside `path` are skipped.
+`filesystem` sources take `path`, `patterns` (globs; default html, md, txt, pdf; also docx, xlsx, pptx), `exclude`,
+`base_url` (public URL for citation links), `follow_symlinks`, `allow_mass_deletion` and `document_metadata`
+(`trust`, `narrow` or `ignore`: what an HTML file may declare about its own access). Hidden files and anything resolving
+outside `path` are skipped. `ingestion.file_roots` (default empty: unrestricted) confines every filesystem source to
+approved directories. Details, safety model and limits: [connectors/files.md](connectors/files.md).
 
 ### Database sources
 
