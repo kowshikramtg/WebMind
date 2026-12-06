@@ -102,6 +102,22 @@ class Lease:
         """SQL condition that is true only while this lease is live and still ours (for guarded writes)."""
         return exists().where(self._mine(), SyncLease.expires_at >= now)
 
+    def assert_held(self, session: Any) -> None:
+        """Fence: raise :class:`LeaseLostError` unless this lease is live and still ours, *inside* ``session``'s
+        transaction. Call it first in every write transaction that must not outlive the lease (use
+        ``Database.write_session``). On PostgreSQL the lease row is share-locked until the transaction ends, so a
+        takeover waits for the write instead of racing it; on SQLite the transaction already holds the write lock.
+        Unlike :meth:`check`, this reads the database, so it also catches a lease that expired without the
+        heartbeat noticing (a stalled process, a database outage)."""
+        row = session.execute(
+            select(SyncLease.generation)
+            .where(self._mine(), SyncLease.expires_at >= utcnow())
+            .with_for_update(read=True)
+        ).first()
+        if row is None:
+            self._lost.set()
+            raise LeaseLostError(f"lease '{self.name}' (generation {self.generation}) is no longer held; write refused")
+
     # -- lifecycle -------------------------------------------------------------------------
     @property
     def lost(self) -> bool:
@@ -158,6 +174,11 @@ class Lease:
         self._lost.set()
 
 
+def _release_unwanted(attempt: asyncio.Future) -> None:
+    if not attempt.cancelled() and attempt.exception() is None and (lease := attempt.result()) is not None:
+        lease.release()
+
+
 class LeaseStore:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -203,7 +224,14 @@ class LeaseStore:
         """Try until acquired or ``wait_seconds`` elapse (0 = a single attempt)."""
         deadline = time.monotonic() + max(wait_seconds, 0.0)
         while True:
-            lease = await asyncio.to_thread(self.try_acquire, name, ttl)
+            attempt = asyncio.ensure_future(asyncio.to_thread(self.try_acquire, name, ttl))
+            try:
+                lease = await asyncio.shield(attempt)
+            except asyncio.CancelledError:
+                # The attempt is already running in a thread and cannot be stopped: if it wins, give the lease
+                # straight back instead of leaving it held (and never renewed) until it expires.
+                attempt.add_done_callback(_release_unwanted)
+                raise
             if lease is not None:
                 return lease
             remaining = deadline - time.monotonic()

@@ -48,6 +48,7 @@ class Database:
                 self.sqlite_path = Path(database)
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         self._write_engine: Engine | None = None
+        self._write_sessions: sessionmaker | None = None
 
     @staticmethod
     def _sqlite_pragmas(dbapi_conn, _record) -> None:  # noqa: ANN001
@@ -136,6 +137,24 @@ class Database:
     @contextmanager
     def session(self) -> Iterator[Session]:
         s = self._sessions()
+        try:
+            yield s
+            s.commit()
+        except BaseException:
+            s.rollback()
+            raise
+        finally:
+            s.close()
+
+    @contextmanager
+    def write_session(self) -> Iterator[Session]:
+        """A session whose transaction takes the write lock before its first statement (SQLite: ``BEGIN IMMEDIATE``).
+
+        Used for writes that are guarded by a lease check (``Lease.assert_held``): the check and the writes that
+        depend on it are then one atomic unit, so a takeover cannot slip in between them."""
+        if self._write_sessions is None:
+            self._write_sessions = sessionmaker(self.write_engine, expire_on_commit=False)
+        s = self._write_sessions()
         try:
             yield s
             s.commit()

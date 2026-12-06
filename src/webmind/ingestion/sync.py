@@ -14,6 +14,7 @@ index consistent and the next run resumes by fingerprint comparison.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -41,7 +42,7 @@ from webmind.ingestion.connectors.boundary import (
 from webmind.ingestion.parsers import detect_kind, parse_document
 from webmind.providers.base import EmbeddingProvider
 from webmind.storage.database import Database
-from webmind.storage.leases import Lease, LeaseStore, sync_lease_name
+from webmind.storage.leases import Lease, LeaseLostError, LeaseStore, sync_lease_name
 from webmind.storage.models import (
     Chunk,
     Connector,
@@ -57,6 +58,12 @@ from webmind.storage.object_store import ContentStore, sha256_hex
 from webmind.storage.search import VectorStore, normalize, pack_vector, unpack_vector
 
 log = logging.getLogger("webmind.sync")
+
+# Execution limits. A hung connector or parser must not hold a source's lease (it is renewed by a heartbeat thread
+# for as long as the process lives): every await on connector or parser output is bounded, and so is the whole run
+# (``synchronization.max_runtime_seconds``). Fetches are bounded by ``FETCH_TIMEOUT_SECONDS`` (boundary.py).
+DISCOVER_STEP_TIMEOUT_SECONDS = 300.0  # one step of the listing (the next resource, or the end of the listing)
+PARSE_TIMEOUT_SECONDS = 300.0  # parsing one document; a thread cannot be killed, but its result is discarded
 
 
 @dataclass
@@ -302,35 +309,62 @@ class SyncEngine:
             }
             connector.prepare(previous)
             connector.resume(None if (rebuild or uris) else checkpoint_of(self.db, source, tenant))
+            deadline = time.monotonic() + self.cfg.synchronization.max_runtime_seconds
+
+            def alive() -> None:
+                """Stop as soon as the lease is lost or the run is too long: never write under someone else's sync."""
+                lease.check()
+                if time.monotonic() > deadline:
+                    raise ConnectorError(
+                        f"the sync ran longer than synchronization.max_runtime_seconds "
+                        f"({self.cfg.synchronization.max_runtime_seconds:g}s) and was stopped"
+                    )
 
             seen: set[str] = set()
             if uris:  # targeted (webhook) sync
                 refs = [ResourceRef(uri=u) for u in uris]
                 for ref in refs:
-                    lease.check()  # stop as soon as the lease is lost: never write under someone else's sync
+                    alive()
                     seen.add(ref.uri)
-                    await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
+                    await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild, lease)
             else:
-                async for ref in connector.discover():
-                    lease.check()
-                    report.discovered += 1
-                    if (problem := uri_problem(getattr(ref, "uri", None))) is not None:
-                        report.errors += 1  # untrusted connector output: skipped, never stored
-                        if len(report.error_samples) < 10:
-                            report.error_samples.append(redact(source, problem)[:200])
-                        continue
-                    seen.add(ref.uri)
-                    await self._handle(connector, source, tenant, ref, previous.get(ref.uri), report, rebuild)
+                listing = connector.discover().__aiter__()
+                try:
+                    while True:
+                        try:
+                            ref = await asyncio.wait_for(listing.__anext__(), DISCOVER_STEP_TIMEOUT_SECONDS)
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError:
+                            raise ConnectorError(
+                                f"the listing stalled: no result within {DISCOVER_STEP_TIMEOUT_SECONDS:g}s"
+                            ) from None
+                        alive()
+                        report.discovered += 1
+                        if (problem := uri_problem(getattr(ref, "uri", None))) is not None:
+                            report.errors += 1  # untrusted connector output: skipped, never stored
+                            if len(report.error_samples) < 10:
+                                report.error_samples.append(redact(source, problem)[:200])
+                            continue
+                        seen.add(ref.uri)
+                        await self._handle(
+                            connector, source, tenant, ref, previous.get(ref.uri), report, rebuild, lease
+                        )
+                finally:
+                    aclose = getattr(listing, "aclose", None)
+                    if aclose is not None:  # an abandoned listing releases its own resources
+                        with contextlib.suppress(Exception):
+                            await aclose()
                 report.mode = "incremental" if connector.changes_only else "full"
                 # Resources that disappeared from the source (not after a change-tracked listing: there, unlisted
                 # resources are unchanged; the next full sync reconciles deletions).
                 for uri, res in [] if connector.changes_only else existing.items():
                     if uri in seen or res.status != "active":
                         continue
-                    lease.check()
+                    alive()
                     gone = connector.discovery_complete or await connector.confirm_missing(uri)
                     if gone:
-                        self._mark_deleted(res.id, tenant)
+                        self._mark_deleted(res.id, tenant, lease)
                         report.deleted += 1
             report.status = "partial" if report.errors else "succeeded"
             if report.status == "succeeded" and not uris:
@@ -341,12 +375,13 @@ class SyncEngine:
                     report.checkpoint = {"config_hash": sha256_hex(source.model_dump_json().encode()), "state": state}
         except Exception as exc:
             report.status = "failed"
+            report.checkpoint = None
             report.errors += 1
             report.error_samples.append(redact(source, f"{type(exc).__name__}: {exc}")[:500])
             # Everything logged is redacted, the traceback too: a connector (possibly a third-party plugin) may put a
             # credential in an exception message. Connector errors are credential-free by contract: no traceback.
             detail = redact(source, f"{type(exc).__name__}: {exc}")[:500]
-            if isinstance(exc, ConnectorError):
+            if isinstance(exc, (ConnectorError, LeaseLostError)):
                 log.error("sync of source %s failed: %s", source.id, detail)
             else:
                 trace = redact(source, "".join(traceback.format_exception(exc)))[-4000:]
@@ -371,7 +406,15 @@ class SyncEngine:
                 error="; ".join(report.error_samples) or None,
             )
             if not recorded:
+                # The database is authoritative: a run whose completion it refused (lease expired or taken over,
+                # job already recovered as abandoned) must not report success or hand out a checkpoint.
                 log.warning("sync %s of source %s lost its lease; its outcome was not recorded", job.id, source.id)
+                if report.status != "failed":
+                    report.status = "failed"
+                report.checkpoint = None
+                note = "the sync lease was lost before the outcome could be recorded: the outcome was not recorded"
+                if note not in report.error_samples and len(report.error_samples) < 10:
+                    report.error_samples.append(note)
             elif report.status not in ("failed", "cancelled"):
                 with self.db.session() as s:
                     conn_row = s.get(Connector, source.id)
@@ -390,6 +433,7 @@ class SyncEngine:
         previous: PreviousState | None,
         report: SyncReport,
         rebuild: bool,
+        lease: Lease,
     ) -> None:
         try:
             result = await asyncio.wait_for(connector.fetch(ref, previous), FETCH_TIMEOUT_SECONDS)
@@ -401,29 +445,31 @@ class SyncEngine:
         except Exception as exc:  # connector bug — record and continue
             result = FetchResult(status="error", uri=ref.uri, error=f"{type(exc).__name__}: {exc}")
         if result.status == "not_modified":
-            self._touch(source, tenant, ref.uri, result)
+            self._touch(source, tenant, ref.uri, result, lease)
             report.not_modified += 1
             return
         if result.status == "gone":
             res_id = self._resource_id(tenant, source.id, ref.uri)
             if res_id:
-                self._mark_deleted(res_id, tenant)
+                self._mark_deleted(res_id, tenant, lease)
                 report.deleted += 1
             return
         if result.status == "error":
             report.errors += 1
             if len(report.error_samples) < 10:
                 report.error_samples.append(redact(source, f"{ref.uri}: {result.error}"))
-            self._record_error(tenant, source.id, ref.uri, redact(source, result.error or "error"))
+            self._record_error(tenant, source.id, ref.uri, redact(source, result.error or "error"), lease)
             return
         try:
-            outcome = await self._ingest(source, tenant, result, rebuild=rebuild, report=report)
+            outcome = await self._ingest(source, tenant, result, rebuild=rebuild, report=report, lease=lease)
+        except LeaseLostError:
+            raise  # not a problem of this resource: the whole run is over
         except Exception as exc:
             log.exception("failed to ingest %s", ref.uri)
             report.errors += 1
             if len(report.error_samples) < 10:
                 report.error_samples.append(redact(source, f"{ref.uri}: {type(exc).__name__}: {exc}")[:500])
-            self._record_error(tenant, source.id, ref.uri, redact(source, f"{type(exc).__name__}: {exc}"))
+            self._record_error(tenant, source.id, ref.uri, redact(source, f"{type(exc).__name__}: {exc}"), lease)
             return
         setattr(report, outcome, getattr(report, outcome) + 1)
 
@@ -435,8 +481,9 @@ class SyncEngine:
                 )
             ).scalar_one_or_none()
 
-    def _touch(self, source: SourceConfig, tenant: str, uri: str, result: FetchResult) -> None:
-        with self.db.session() as s:
+    def _touch(self, source: SourceConfig, tenant: str, uri: str, result: FetchResult, lease: Lease) -> None:
+        with self.db.write_session() as s:
+            lease.assert_held(s)
             res = s.execute(
                 select(Resource).where(
                     Resource.tenant_id == tenant, Resource.connector_id == source.id, Resource.uri == uri
@@ -486,9 +533,10 @@ class SyncEngine:
         self.db.set_setting(_access_policy_key(tenant, source.id), access_policy_fingerprint(source, tenant))
         return changed
 
-    def _record_error(self, tenant: str, source_id: str, uri: str, error: str) -> None:
+    def _record_error(self, tenant: str, source_id: str, uri: str, error: str, lease: Lease) -> None:
         # Errors never delete or hide existing indexed content; we only annotate it.
-        with self.db.session() as s:
+        with self.db.write_session() as s:
+            lease.assert_held(s)
             res = s.execute(
                 select(Resource).where(
                     Resource.tenant_id == tenant, Resource.connector_id == source_id, Resource.uri == uri
@@ -520,14 +568,15 @@ class SyncEngine:
                 )
             for rid in ids:
                 lease.check()
-                self._mark_deleted(rid, tenant)
+                self._mark_deleted(rid, tenant, lease)
             self.db.bump_generation(tenant)
             return len(ids)
         finally:
             lease.release()
 
-    def _mark_deleted(self, resource_id: str, tenant: str) -> None:
-        with self.db.session() as s:
+    def _mark_deleted(self, resource_id: str, tenant: str, lease: Lease) -> None:
+        with self.db.write_session() as s:
+            lease.assert_held(s)  # a worker that lost its lease must not delete what a newer sync may have restored
             res = s.get(Resource, resource_id)
             if res is None or res.tenant_id != tenant:
                 return
@@ -546,11 +595,20 @@ class SyncEngine:
         *,
         rebuild: bool,
         report: SyncReport | None = None,
+        lease: Lease,
     ) -> str:
         assert result.content is not None
         uri = result.uri
-        # Parsing is CPU-bound and runs on untrusted files: keep the event loop (leases, other syncs) responsive.
-        doc = await asyncio.to_thread(parse_document, result.content, content_type=result.content_type, uri=uri)
+        # Parsing is CPU-bound and runs on untrusted files: keep the event loop (leases, other syncs) responsive,
+        # and bound it. A thread cannot be killed, but once the wait is abandoned its result is discarded and it
+        # can write nothing (parsers are pure functions).
+        try:
+            doc = await asyncio.wait_for(
+                asyncio.to_thread(parse_document, result.content, content_type=result.content_type, uri=uri),
+                PARSE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise ConnectorError(f"parsing took longer than {PARSE_TIMEOUT_SECONDS:g}s; the file was skipped") from None
         if doc is None:
             return "skipped"
         if report is not None and doc.warnings:
@@ -570,7 +628,7 @@ class SyncEngine:
             res_hash = res.content_hash if res else None
         if doc.noindex:
             if res_id and res_status == "active":
-                self._mark_deleted(res_id, tenant)
+                self._mark_deleted(res_id, tenant, lease)
                 return "deleted"
             return "skipped"
 
@@ -581,7 +639,8 @@ class SyncEngine:
         links = doc.links[:1000] if detect_kind(result.content_type, uri) == "html" else []
 
         if res_id and res_status == "active" and res_hash == text_hash and not rebuild:
-            with self.db.session() as s:
+            with self.db.write_session() as s:
+                lease.assert_held(s)
                 r = s.get(Resource, res_id)
                 assert r is not None
                 r.last_synced_at = utcnow()
@@ -602,7 +661,8 @@ class SyncEngine:
         self.cas.put(normalized.encode("utf-8"))
         now = utcnow()
         is_new = res_id is None
-        with self.db.session() as s:
+        with self.db.write_session() as s:
+            lease.assert_held(s)  # the check and every write below are one transaction: nothing lands after takeover
             if res_id is None:
                 r = Resource(tenant_id=tenant, connector_id=source.id, uri=uri, first_seen_at=now)
                 s.add(r)

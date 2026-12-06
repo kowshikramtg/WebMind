@@ -175,6 +175,13 @@ class SynchronizationConfig(_Model):
         description="Sync lease lifetime; renewed every third of it while a sync runs. A crashed or killed "
         "sync releases its source after at most this long. Keep it well above clock skew between servers.",
     )
+    max_runtime_seconds: float = Field(
+        default=86400,
+        ge=1,
+        description="Longest a single source sync may run. A sync that exceeds it stops and is recorded as failed "
+        "(no checkpoint, no deletions; what it already committed stays). Bounds a connector that never finishes "
+        "listing, which would otherwise keep renewing its lease forever.",
+    )
     lease_wait_seconds: float = Field(
         default=600,
         ge=0,

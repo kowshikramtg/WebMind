@@ -36,6 +36,7 @@ from webmind.storage.models import AuditEvent, Connector
 from webmind.version import __version__
 
 log = logging.getLogger("webmind.api")
+SHUTDOWN_GRACE_SECONDS = 30.0  # how long shutdown waits for cancelled syncs to record their outcome
 
 
 # ---------------------------------------------------------------- schemas
@@ -137,10 +138,15 @@ def create_app(
         try:
             yield
         finally:
-            if scheduler:
-                scheduler.cancel()
-            for t in list(background):
+            tasks = ([scheduler] if scheduler else []) + list(background)
+            for t in tasks:
                 t.cancel()
+            if tasks:
+                # Let cancelled syncs record `cancelled` and release their leases *before* the database goes away;
+                # otherwise their jobs stay `running` until the lease expires and the source is locked meanwhile.
+                _done, pending = await asyncio.wait(tasks, timeout=SHUTDOWN_GRACE_SECONDS)
+                if pending:
+                    log.warning("%d background task(s) did not stop within %gs", len(pending), SHUTDOWN_GRACE_SECONDS)
             await rt.close()
 
     app = FastAPI(
