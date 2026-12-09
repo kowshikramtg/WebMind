@@ -53,15 +53,16 @@ WINDOWS = sys.platform == "win32"
 SECRET = b"TOP SECRET: outside the repository"
 
 
-def disturb_after_root_scan(monkeypatch, disturb) -> None:
+def disturb_after_root_scan(monkeypatch, disturb) -> dict:
     """Run ``disturb`` (a change to the tree) at the instant the repository root has been completely read and
     before anything below it is entered: the window in which a real tree changes under a running scan."""
     real = os.scandir
-    state = {"n": 0}
+    state = {"n": 0, "fd_scans": 0}
 
     def scan(path="."):
         entries = list(real(path))  # a directory scan is lazy: read it all first
         state["n"] += 1
+        state["fd_scans"] += isinstance(path, int)
         if state["n"] == 1:
             fsmod.os.scandir = real  # the disturbance itself must not be intercepted
             try:
@@ -71,9 +72,18 @@ def disturb_after_root_scan(monkeypatch, disturb) -> None:
         return contextlib.nullcontext(entries)
 
     monkeypatch.setattr(fsmod.os, "scandir", scan)
+    return state
 
 
-def disturb_before_entering(monkeypatch, name: str, disturb) -> None:
+def assert_disturbed(state: dict) -> None:
+    """The test really exercised the race it names: the tree was changed, and on POSIX the scan went through directory
+    descriptors (a wrapped ``os`` function must not silently switch the listing to the path-based walk)."""
+    assert state["n"] >= 1, "the scan never started"
+    if POSIX:
+        assert state["fd_scans"] >= 1, "the scan did not use directory descriptors"
+
+
+def disturb_before_entering(monkeypatch, name: str, disturb) -> dict:
     """Run ``disturb`` after the scan decided that directory ``name`` is a real directory and immediately before it is
     opened: the check-to-use window of the POSIX descent."""
     real = os.open
@@ -86,6 +96,7 @@ def disturb_before_entering(monkeypatch, name: str, disturb) -> None:
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(fsmod.os, "open", spy)
+    return fired
 
 
 # ============================================================================== 1. the decision logic, modelled
@@ -285,6 +296,44 @@ def test_a_swap_after_the_walk_chose_its_directory_cannot_redirect_it():
     assert node == b"A" and repo["docs"] is not docs  # the file of the directory that was entered
 
 
+@pytest.mark.parametrize("wrapped", ["open", "stat", "readlink", "scandir", "close", "fstat"])
+def test_the_choice_of_implementation_cannot_be_changed_by_wrapping_an_os_function(monkeypatch, tmp_path, wrapped):
+    """Regression (CI run 48302745372): the capability check used to test the live ``os.open`` / ``os.scandir``
+    objects against ``os.supports_*``; any wrapper (a test spy, a profiler) made it report "unsupported", which
+    silently downgraded the listing to the path-based walk and made every read fail. Wrapping must change nothing."""
+    from webmind.ingestion.connectors import safe_open
+
+    (tmp_path / "a.md").write_text("x")
+    before = safe_open.posix_supported()
+    original = getattr(os, wrapped)
+    monkeypatch.setattr(os, wrapped, lambda *a, **k: original(*a, **k))
+    assert safe_open.posix_supported() == fsmod.posix_supported() == before == safe_open.POSIX_SAFE_OPEN == POSIX
+    s = store(tmp_path)
+    assert [e.path for e in s.list().entries] == ["a.md"]  # still lists and reads while the function is wrapped
+    assert s.read("a.md", 100).content == b"x"
+
+
+@pytest.mark.skipif(not POSIX, reason="needs the POSIX directory-descriptor API (Linux/macOS/BSD)")
+def test_the_listing_uses_directory_descriptors_while_os_functions_are_wrapped(monkeypatch, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("x")
+    seen = {"dir_fd_opens": 0, "fd_scans": 0}
+    real_open, real_scandir = os.open, os.scandir
+
+    def open_spy(path, *args, **kwargs):
+        seen["dir_fd_opens"] += kwargs.get("dir_fd") is not None
+        return real_open(path, *args, **kwargs)
+
+    def scandir_spy(path="."):
+        seen["fd_scans"] += isinstance(path, int)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "open", open_spy)
+    monkeypatch.setattr(os, "scandir", scandir_spy)
+    assert [e.path for e in store(tmp_path).list().entries] == ["docs/a.md"]
+    assert seen["dir_fd_opens"] >= 1 and seen["fd_scans"] >= 2  # entered `docs` by descriptor; scanned root and docs
+
+
 # ================================================================================================= 2. lexical rules
 
 
@@ -405,8 +454,9 @@ def test_a_listing_interrupted_by_a_vanishing_or_replaced_folder_is_never_author
     for rel in ("keep/a.md", "gone/b.md", "other/c.md"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("x")
-    disturb_after_root_scan(monkeypatch, lambda: shutil.rmtree(tmp_path / "gone"))  # the folder disappears
+    state = disturb_after_root_scan(monkeypatch, lambda: shutil.rmtree(tmp_path / "gone"))  # the folder disappears
     listing = store(tmp_path).list()
+    assert_disturbed(state)
     assert listing.complete is False  # absence proves nothing about a scan that was disturbed
     assert {e.path for e in listing.entries} == {"keep/a.md", "other/c.md"}
 
@@ -496,8 +546,9 @@ def test_a_directory_swapped_for_a_symlink_during_the_scan_is_not_followed_and_m
         shutil.rmtree(root / "docs")
         symlink(root / "docs", outside)
 
-    disturb_before_entering(monkeypatch, "docs", swap)
+    fired = disturb_before_entering(monkeypatch, "docs", swap)
     listing = store(root).list()
+    assert fired["done"], "the swap never happened: the scan did not enter `docs` through a descriptor"
     assert {e.path for e in listing.entries} == {"ok.md"}  # nothing from the outside
     assert listing.complete is False and listing.skipped["changed_during_scan"] == 1
 
@@ -833,8 +884,9 @@ async def test_files_changing_during_a_sync_are_never_ingested_from_outside_and_
             shutil.rmtree(repo / "handbook")
             (junction if WINDOWS else symlink)(repo / "handbook", outside)
 
-        disturb_after_root_scan(monkeypatch, swap)
+        state = disturb_after_root_scan(monkeypatch, swap)
         r = one(await rt.sync("docs"))
+        assert_disturbed(state)
         monkeypatch.undo()
         assert not any("secret" in u for u in uris(rt))
         assert r.diagnostics["files"] == len({u for u in before if not u.startswith("handbook/")})

@@ -136,14 +136,32 @@ class PosixOps:
         os.close(fd)
 
 
-def posix_supported() -> bool:
+def _probe_posix() -> bool:
+    """Can this platform walk directories through descriptors with ``O_NOFOLLOW``?
+
+    Decided by function *name* from the platform's static capability sets, never by testing the live ``os.open`` /
+    ``os.scandir`` attributes: those are routinely wrapped (test spies, profilers, instrumentation, ``sys.audit``
+    shims), and a wrapper is not a member of ``os.supports_dir_fd``. A check on the live attributes would flip to
+    "unsupported" while something wraps them, silently downgrading the listing to the path-based walk and making every
+    read fail."""
+
+    def names(group: set) -> set[str]:
+        return {getattr(f, "__name__", "") for f in group}
+
     return (
         os.name == "posix"
-        and all(f in os.supports_dir_fd for f in (os.open, os.stat, os.readlink))
-        and os.scandir in os.supports_fd
+        and {"open", "stat", "readlink"} <= names(os.supports_dir_fd)
+        and "scandir" in names(os.supports_fd)
         and hasattr(os, "O_DIRECTORY")
         and hasattr(os, "O_NOFOLLOW")
     )
+
+
+POSIX_SAFE_OPEN: bool = _probe_posix()  # fixed at import: the platform's capability does not change at run time
+
+
+def posix_supported() -> bool:
+    return POSIX_SAFE_OPEN
 
 
 def walk_open(ops: Ops, rel: str, root: str, *, follow_symlinks: bool) -> tuple[int, list[str]]:

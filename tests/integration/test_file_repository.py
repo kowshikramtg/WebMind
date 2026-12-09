@@ -38,6 +38,7 @@ from webmind.ingestion.connectors.filesystem import (
     FileTooLarge,
     LocalFileStore,
 )
+from webmind.ingestion.connectors.safe_open import posix_supported
 from webmind.ingestion.parsers import parse_document
 from webmind.storage.models import Chunk, EmbeddingCache, Resource
 
@@ -668,16 +669,20 @@ async def test_an_unreadable_folder_never_causes_deletions_beneath_it(demo_dir, 
         real = os.scandir
 
         finance_inode = (repo / "finance").stat().st_ino
+        by_descriptor = []
 
         def scan(path="."):
             # directories are scanned through descriptors on POSIX (an int), through paths on Windows
+            by_descriptor.append(isinstance(path, int))
             if (os.fstat(path).st_ino == finance_inode) if isinstance(path, int) else Path(path).name == "finance":
                 raise PermissionError("denied")
             return real(path)
 
         monkeypatch.setattr(fsmod.os, "scandir", scan)
         r = one(await rt.sync("docs"))
-        assert r.status == "succeeded" and r.diagnostics["complete_listing"] is False
+        assert any(by_descriptor) == posix_supported()  # POSIX scans by descriptor, Windows by path: never a fallback
+        assert r.status == "succeeded", r.error_samples
+        assert r.diagnostics["complete_listing"] is False
         assert "finance/budget-2026.xlsx" in uris(rt) and "finance/expense-policy.docx" in uris(rt)
         assert "handbook/remote-work.txt" not in uris(rt) and r.deleted == 1  # confirmed individually
         monkeypatch.undo()
