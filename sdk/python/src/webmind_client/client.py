@@ -86,6 +86,19 @@ class WebMindClient:
     def resources(self, limit: int = 200, offset: int = 0) -> list[dict[str, Any]]:
         return self._get("/v1/resources", limit=limit, offset=offset)["items"]
 
+    def conversations(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        """The signed-in user's saved conversations, newest first (not available to anonymous visitors)."""
+        return self._get("/v1/conversations", limit=limit, offset=offset)["items"]
+
+    def conversation(self, conversation_id: str) -> dict[str, Any]:
+        """One conversation with its messages. Sources the user can no longer read come back ``withheld``."""
+        return self._get(f"/v1/conversations/{conversation_id}")
+
+    def delete_conversation(self, conversation_id: str) -> None:
+        r = self._http.delete(f"/v1/conversations/{conversation_id}", headers=_headers(self.token))
+        if r.status_code >= 400:
+            _check(r)
+
 
 class AsyncWebMindClient:
     def __init__(
@@ -125,6 +138,22 @@ class AsyncWebMindClient:
 
     async def export(self, query: dict[str, Any], format: str = "csv", title: str | None = None) -> dict[str, Any]:
         return await self._post("/v1/exports", {"query": query, "format": format, "title": title})
+
+    async def conversations(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        """The signed-in user's saved conversations, newest first (not available to anonymous visitors)."""
+        r = await self._http.get(
+            "/v1/conversations", params={"limit": limit, "offset": offset}, headers=_headers(self.token)
+        )
+        return _check(r)["items"]
+
+    async def conversation(self, conversation_id: str) -> dict[str, Any]:
+        """One conversation with its messages. Sources the user can no longer read come back ``withheld``."""
+        return _check(await self._http.get(f"/v1/conversations/{conversation_id}", headers=_headers(self.token)))
+
+    async def delete_conversation(self, conversation_id: str) -> None:
+        r = await self._http.delete(f"/v1/conversations/{conversation_id}", headers=_headers(self.token))
+        if r.status_code >= 400:
+            _check(r)
 
     async def stream(self, message: str, conversation_id: str | None = None) -> AsyncIterator[dict[str, Any]]:
         """Yield server-sent events: {"type": "plan" | "token" | "final" | "error", ...}."""

@@ -55,7 +55,7 @@ const header = `/*!
  */
 `;
 
-const parts = ["richtext.js", "chartgeom.js", "icons.js", "placement.js", "exports.js"].map(plain).join("\n");
+const parts = ["richtext.js", "chartgeom.js", "icons.js", "placement.js", "exports.js", "stream.js", "history.js"].map(plain).join("\n");
 const ui = readFileSync(join(root, "widget", "widget-ui.js"), "utf8");
 const bundle = `${header}(function () {\n"use strict";\n${parts}\nconst WM_CSS = ${JSON.stringify(":host{all:initial}" + css)};\n${ui}\n})();\n`;
 writeFileSync(out, bundle, "utf8");

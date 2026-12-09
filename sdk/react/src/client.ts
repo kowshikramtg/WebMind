@@ -4,7 +4,18 @@
  * Never put administrator keys, database credentials or JWT secrets in browser code:
  * `getAccessToken` should call your own backend, which signs a short-lived user token.
  */
-import type { ChatResponse, ExportRef, Me, StreamEvent, TableResult, TokenProvider } from "./types.js";
+import { readEvents } from "./core/stream.js";
+import type {
+  ChatResponse,
+  Conversation,
+  ConversationSummary,
+  ExportRef,
+  Me,
+  SearchResult,
+  StreamEvent,
+  TableResult,
+  TokenProvider,
+} from "./types.js";
 
 export class WebMindError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -53,6 +64,7 @@ export class WebMindClient {
       }
       throw new WebMindError(res.status, detail);
     }
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
@@ -61,14 +73,19 @@ export class WebMindClient {
     return this.request("/v1/me");
   }
 
-  chat(message: string, conversationId?: string | null): Promise<ChatResponse> {
+  chat(message: string, conversationId?: string | null, signal?: AbortSignal): Promise<ChatResponse> {
     return this.request("/v1/chat", {
       method: "POST",
       body: JSON.stringify({ message, conversation_id: conversationId ?? null }),
+      signal,
     });
   }
 
-  /** Stream a response as server-sent events (plan → token* → final). */
+  /**
+   * Stream a response as server-sent events (plan → token* → final). Pass an AbortSignal to cancel (the generator
+   * then throws an AbortError). A stream that ends without `final` ends silently here; use `consumeTurn` from
+   * "@webmind/react" to turn the events into a done / stopped / failed outcome.
+   */
   async *stream(message: string, conversationId?: string | null, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
     const res = await this.fetchImpl(this.endpoint + "/v1/chat/stream", {
       method: "POST",
@@ -76,30 +93,41 @@ export class WebMindClient {
       body: JSON.stringify({ message, conversation_id: conversationId ?? null }),
       signal,
     });
-    if (!res.ok || !res.body) throw new WebMindError(res.status, res.statusText);
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx: number;
-      while ((idx = buffer.indexOf("\n\n")) !== -1) {
-        const block = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        const data = block
-          .split("\n")
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trim())
-          .join("");
-        if (data) yield JSON.parse(data) as StreamEvent;
+    if (!res.ok || !res.body) {
+      let detail = res.statusText;
+      try {
+        const body = await res.json();
+        detail = typeof body.detail === "string" ? body.detail : detail;
+      } catch {
+        /* non-JSON error body */
       }
+      throw new WebMindError(res.status, detail);
     }
+    for await (const ev of readEvents(res.body)) yield ev as StreamEvent;
   }
 
-  search(query: string, topK?: number): Promise<{ results: unknown[] }> {
-    return this.request("/v1/search", { method: "POST", body: JSON.stringify({ query, top_k: topK ?? null }) });
+  /** Search the content the caller is allowed to see (the same authorization as chat). */
+  async search(query: string, topK?: number, signal?: AbortSignal): Promise<SearchResult[]> {
+    const r = await this.request<{ results: SearchResult[] }>("/v1/search", {
+      method: "POST",
+      body: JSON.stringify({ query, top_k: topK ?? null }),
+      signal,
+    });
+    return r.results;
+  }
+
+  /** The signed-in user's saved conversations, newest first. Anonymous visitors have none (HTTP 403). */
+  async conversations(limit = 50, offset = 0): Promise<ConversationSummary[]> {
+    return (await this.request<{ items: ConversationSummary[] }>(`/v1/conversations?limit=${limit}&offset=${offset}`)).items;
+  }
+
+  /** One saved conversation. Answers whose sources the user can no longer read come back withheld. */
+  conversation(id: string): Promise<Conversation> {
+    return this.request(`/v1/conversations/${encodeURIComponent(id)}`);
+  }
+
+  deleteConversation(id: string): Promise<void> {
+    return this.request(`/v1/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   analytics(kind: "records" | "aggregate", query: Record<string, unknown>): Promise<{ table: TableResult }> {

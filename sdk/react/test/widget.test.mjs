@@ -49,3 +49,11 @@ test("the stylesheet is shared: the widget embeds exactly the CSS the React pack
     assert.ok(code.replace(/\s+/g, "").includes(rule.replace(/\s+/g, "")), `widget has ${rule}`);
   }
 });
+
+test("the widget has stop, interruption handling, search and history, built on the shared stream logic", () => {
+  const code = readFileSync(committed, "utf8");
+  for (const needle of ["Stop generating", "AbortController", "consumeTurn", "readEvents", "restoreTurns", "/v1/search", "/v1/conversations", "Conversation history", "no sources"]) {
+    assert.ok(code.includes(needle), needle);
+  }
+  assert.ok(!/innerHTML/.test(code.replace(/^\/\*![\s\S]*?\*\//, "")));
+});

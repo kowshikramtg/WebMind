@@ -340,6 +340,11 @@ const ICONS = {
     copy: [p("M9.5 9h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"), p("M5.5 15h-.5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5")],
     check: [p("M5 12.5l4.5 4.5L19 7.5")],
     doc: [p("M14 3H7.5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7.5z"), p("M14 3v4.5h4.5M9 13h6M9 16.5h4")],
+    stop: [p("M7.5 7.5h9v9h-9z")],
+    search: [p("M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z"), p("M20 20l-4.2-4.2")],
+    history: [p("M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z"), p("M12 8v4.5l3 1.8")],
+    trash: [p("M4.5 7h15M10 7V4.5h4V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5")],
+    back: [p("M14.5 6l-6 6 6 6")],
     share: [p("M12 15V3.5M8 7.5l4-4 4 4M5 12v6.5A2 2 0 0 0 7 20.5h10a2 2 0 0 0 2-2V12")],
 };
 
@@ -676,7 +681,136 @@ function printReport(html) {
     }, 150);
 }
 
-const WM_CSS = ":host{all:initial}.wm{--wm-font: -apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"SF Pro Display\",\"Segoe UI Variable Text\",\"Segoe UI\",Roboto,\"Helvetica Neue\",Arial,sans-serif;--wm-accent: #4353d6;--wm-accent-ink: #ffffff;--wm-accent-tint: rgba(67,83,214,0.12);--wm-bg: rgba(255,255,255,0.84);--wm-solid: #ffffff;--wm-surface: #f2f2f7;--wm-surface-2: #e5e5ea;--wm-text: #1c1c1e;--wm-text-2: #636366;--wm-text-3: #8e8e93;--wm-sep: rgba(60,60,67,0.14);--wm-grid: rgba(60,60,67,0.14);--wm-danger: #c9302c;--wm-shadow: 0 28px 70px rgba(0,0,0,0.2),0 4px 14px rgba(0,0,0,0.08);--wm-card-shadow: 0 1px 2px rgba(0,0,0,0.05);--wm-radius: 22px;--wm-ease: cubic-bezier(0.22,1,0.36,1)}.wm[data-theme=\"dark\"]{--wm-accent: #7c89f5;--wm-accent-ink: #0b0d1f;--wm-accent-tint: rgba(124,137,245,0.18);--wm-bg: rgba(28,28,30,0.84);--wm-solid: #1c1c1e;--wm-surface: #2c2c2e;--wm-surface-2: #3a3a3c;--wm-text: #f5f5f7;--wm-text-2: #aeaeb2;--wm-text-3: #8e8e93;--wm-sep: rgba(255,255,255,0.12);--wm-grid: rgba(255,255,255,0.12);--wm-danger: #ff6b66;--wm-shadow: 0 28px 70px rgba(0,0,0,0.55),0 4px 14px rgba(0,0,0,0.4);--wm-card-shadow: none}@media (prefers-color-scheme: dark){.wm[data-theme=\"auto\"]{--wm-accent: #7c89f5;--wm-accent-ink: #0b0d1f;--wm-accent-tint: rgba(124,137,245,0.18);--wm-bg: rgba(28,28,30,0.84);--wm-solid: #1c1c1e;--wm-surface: #2c2c2e;--wm-surface-2: #3a3a3c;--wm-text: #f5f5f7;--wm-text-2: #aeaeb2;--wm-text-3: #8e8e93;--wm-sep: rgba(255,255,255,0.12);--wm-grid: rgba(255,255,255,0.12);--wm-danger: #ff6b66;--wm-shadow: 0 28px 70px rgba(0,0,0,0.55),0 4px 14px rgba(0,0,0,0.4);--wm-card-shadow: none}}.wm,.wm *,.wm *::before,.wm *::after{box-sizing: border-box}.wm{font-family: var(--wm-font);font-size: 15px;line-height: 1.45;letter-spacing: -0.011em;color: var(--wm-text);-webkit-font-smoothing: antialiased;text-size-adjust: 100%}.wm [hidden]{display: none !important}.wm button{font: inherit;color: inherit;letter-spacing: inherit}.wm :focus{outline: none}.wm :focus-visible{outline: 2px solid var(--wm-accent);outline-offset: 2px;border-radius: 8px}.wm-chat{display: flex;flex-direction: column;min-height: 0;height: 100%;background: var(--wm-bg);-webkit-backdrop-filter: saturate(180%) blur(28px);backdrop-filter: saturate(180%) blur(28px);overflow: hidden}.wm-inline{border: 1px solid var(--wm-sep);border-radius: var(--wm-radius);min-height: 420px}.wm-header{display: flex;align-items: center;justify-content: space-between;gap: 8px;padding: 14px 14px 12px 16px;border-bottom: 1px solid var(--wm-sep);background: color-mix(in srgb,var(--wm-solid) 55%,transparent)}.wm-title-wrap{display: flex;align-items: center;gap: 10px;min-width: 0}.wm-avatar{flex: none;width: 34px;height: 34px;border-radius: 11px;display: grid;place-items: center;color: var(--wm-accent-ink);background: linear-gradient(145deg,color-mix(in srgb,var(--wm-accent) 82%,#fff),var(--wm-accent));box-shadow: 0 1px 2px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.28)}.wm-avatar svg{width: 18px;height: 18px}.wm-title{font-size: 16px;font-weight: 650;letter-spacing: -0.02em;line-height: 1.2;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-subtitle{display: flex;align-items: center;gap: 6px;min-width: 0;font-size: 12px;color: var(--wm-text-3);line-height: 1.25}.wm-sub-text{overflow: hidden;text-overflow: ellipsis;white-space: nowrap}.wm-dot{flex: none;width: 7px;height: 7px;border-radius: 50%;background: var(--wm-text-3)}.wm-dot.wm-on{background: #34c759}.wm-subtitle a{flex: none;color: var(--wm-accent);font-weight: 600;text-decoration: none}.wm-subtitle a:hover{text-decoration: underline}.wm-header-actions{display: flex;gap: 6px;flex: none}.wm-icon-btn{width: 30px;height: 30px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-text-2);background: var(--wm-surface);transition: background 0.18s,transform 0.18s var(--wm-ease),color 0.18s}.wm-icon-btn:hover{background: var(--wm-surface-2);color: var(--wm-text)}.wm-icon-btn:active{transform: scale(0.92)}.wm-icon-btn svg{width: 16px;height: 16px}.wm-log{flex: 1;min-height: 0;overflow-y: auto;overscroll-behavior: contain;padding: 16px 14px 8px;scroll-behavior: smooth}.wm-log::-webkit-scrollbar{width: 8px}.wm-log::-webkit-scrollbar-thumb{background: var(--wm-sep);border-radius: 8px;border: 2px solid transparent;background-clip: content-box}.wm-empty{display: flex;flex-direction: column;align-items: center;text-align: center;padding: 28px 12px 8px;gap: 6px;animation: wm-in 0.5s var(--wm-ease) both}.wm-empty .wm-avatar{width: 52px;height: 52px;border-radius: 16px;margin-bottom: 8px}.wm-empty .wm-avatar svg{width: 26px;height: 26px}.wm-empty h2{margin: 0;font-size: 20px;font-weight: 700;letter-spacing: -0.025em}.wm-empty p{margin: 0;max-width: 28ch;font-size: 13.5px;color: var(--wm-text-2)}.wm-chips{display: flex;flex-direction: column;gap: 8px;width: 100%;margin-top: 18px}.wm-chip{text-align: left;cursor: pointer;padding: 11px 14px;border-radius: 14px;border: 1px solid var(--wm-sep);background: var(--wm-solid);color: var(--wm-text);font-size: 13.5px;line-height: 1.3;box-shadow: var(--wm-card-shadow);transition: transform 0.18s var(--wm-ease),background 0.18s,border-color 0.18s}.wm-chip:hover{background: var(--wm-surface);border-color: color-mix(in srgb,var(--wm-accent) 35%,var(--wm-sep))}.wm-chip:active{transform: scale(0.985)}.wm-turn{display: flex;flex-direction: column;gap: 10px;margin-bottom: 18px;animation: wm-in 0.35s var(--wm-ease) both}.wm-row{display: flex}.wm-row.wm-user{justify-content: flex-end}.wm-stack{display: flex;flex-direction: column;gap: 8px;min-width: 0;width: 100%}.wm-bubble{padding: 9px 14px;border-radius: 19px;max-width: 100%;overflow-wrap: anywhere}.wm-user .wm-bubble{max-width: 86%;background: var(--wm-accent);color: var(--wm-accent-ink);border-bottom-right-radius: 6px;font-size: 15px;white-space: pre-wrap}.wm-assistant .wm-bubble{background: var(--wm-surface);border-bottom-left-radius: 6px;align-self: flex-start}.wm-bubble.wm-error{background: color-mix(in srgb,var(--wm-danger) 12%,var(--wm-solid));color: var(--wm-danger)}.wm-retry{margin-left: 8px;border: 0;background: none;color: var(--wm-accent);font-weight: 600;cursor: pointer;padding: 0}.wm-rich>:first-child{margin-top: 0}.wm-rich>:last-child{margin-bottom: 0}.wm-rich p{margin: 0 0 8px;white-space: pre-wrap}.wm-rich ul,.wm-rich ol{margin: 0 0 8px;padding-left: 1.25em}.wm-rich li{margin: 2px 0;padding-left: 2px}.wm-rich strong{font-weight: 650}.wm-rich code{font: 12.5px/1.4 ui-monospace,\"SF Mono\",Menlo,Consolas,monospace;background: var(--wm-surface-2);padding: 1px 5px;border-radius: 5px}.wm-rich a{color: var(--wm-accent);text-decoration: none;word-break: break-all}.wm-rich a:hover{text-decoration: underline}.wm-cite{display: inline-grid;place-items: center;min-width: 17px;height: 17px;padding: 0 4px;margin: 0 1px;border: 0;border-radius: 9px;cursor: pointer;vertical-align: 1px;font-size: 10.5px;font-weight: 650;line-height: 1;color: var(--wm-accent);background: var(--wm-accent-tint);transition: transform 0.15s var(--wm-ease),background 0.15s}.wm-cite:hover{background: color-mix(in srgb,var(--wm-accent) 26%,transparent);transform: translateY(-1px)}.wm-typing{display: inline-flex;gap: 4px;padding: 6px 2px}.wm-typing i{width: 7px;height: 7px;border-radius: 50%;background: var(--wm-text-3);animation: wm-dot 1.2s infinite ease-in-out}.wm-typing i:nth-child(2){animation-delay: 0.16s}.wm-typing i:nth-child(3){animation-delay: 0.32s}.wm-caret::after{content: \"\";display: inline-block;width: 2px;height: 1em;margin-left: 2px;vertical-align: -2px;background: var(--wm-accent);animation: wm-blink 1s steps(2) infinite}.wm-card{position: relative;background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 16px;box-shadow: var(--wm-card-shadow)}.wm-card-head{display: flex;align-items: flex-start;justify-content: space-between;gap: 8px;padding: 12px 12px 4px 14px}.wm-card-title{font-size: 13.5px;font-weight: 650;letter-spacing: -0.01em;line-height: 1.25}.wm-card-sub{font-size: 11.5px;color: var(--wm-text-3);margin-top: 2px}.wm-card-body{padding: 4px 12px 12px}.wm-card-foot{padding: 8px 14px 10px;border-top: 1px solid var(--wm-sep);font-size: 11.5px;color: var(--wm-text-3)}.wm-menu-wrap{position: relative;flex: none}.wm-btn-sm{display: inline-flex;align-items: center;gap: 4px;height: 28px;padding: 0 10px;border: 0;border-radius: 14px;cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-accent);background: var(--wm-accent-tint);transition: transform 0.15s var(--wm-ease),background 0.15s}.wm-btn-sm:hover{background: color-mix(in srgb,var(--wm-accent) 22%,transparent)}.wm-btn-sm:active{transform: scale(0.96)}.wm-btn-sm svg{width: 13px;height: 13px}.wm-menu{position: absolute;z-index: 5;left: 0;top: calc(100% + 6px);width: max-content;min-width: 196px;max-width: min(280px,78vw);padding: 6px;background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 14px;box-shadow: 0 14px 40px rgba(0,0,0,0.22);transform-origin: top left;animation: wm-pop 0.18s var(--wm-ease) both}.wm-menu.wm-right{left: auto;right: 0;transform-origin: top right}.wm-menu.wm-up{top: auto;bottom: calc(100% + 6px);transform-origin: bottom left}.wm-menu.wm-up.wm-right{transform-origin: bottom right}.wm-turn:has(.wm-menu:not([hidden])){position: relative;z-index: 20}.wm-menu[hidden]{display: none}.wm-menu-label{padding: 6px 10px 4px;font-size: 11px;font-weight: 600;letter-spacing: 0.02em;text-transform: uppercase;color: var(--wm-text-3)}.wm-menu-item{display: flex;align-items: center;justify-content: space-between;gap: 12px;width: 100%;padding: 8px 10px;border: 0;border-radius: 9px;background: none;cursor: pointer;font-size: 13.5px;text-align: left}.wm-menu-item:hover{background: var(--wm-accent);color: var(--wm-accent-ink)}.wm-menu-item{white-space: nowrap}.wm-menu-item small{font-size: 11px;opacity: 0.6}.wm-menu-sep{height: 1px;margin: 5px 4px;background: var(--wm-sep)}.wm-chart{position: relative}.wm-chart svg{display: block;width: 100%;height: auto;overflow: visible;color: var(--wm-text-3)}.wm-chart [data-wm-mark]{transition: opacity 0.15s,filter 0.15s;cursor: default}.wm-chart:hover [data-wm-mark]{opacity: 0.62}.wm-chart [data-wm-mark]:hover,.wm-chart [data-wm-mark]:focus{opacity: 1;filter: brightness(1.06)}.wm-tooltip{position: absolute;z-index: 3;pointer-events: none;padding: 6px 9px;border-radius: 10px;white-space: nowrap;font-size: 12px;line-height: 1.3;color: #fff;background: rgba(28,28,30,0.92);box-shadow: 0 6px 18px rgba(0,0,0,0.25);transform: translate(-50%,calc(-100% - 8px));animation: wm-in 0.12s ease-out both}.wm-tooltip b{display: block;font-weight: 600}.wm-tooltip span{opacity: 0.8}.wm-tooltip[hidden]{display: none}.wm-legend{display: flex;flex-wrap: wrap;gap: 4px 14px;padding-top: 6px;font-size: 11.5px;color: var(--wm-text-2)}.wm-legend span{display: inline-flex;align-items: center;gap: 6px}.wm-legend i{width: 9px;height: 9px;border-radius: 3px}.wm-empty-chart{padding: 18px 4px;font-size: 13px;color: var(--wm-text-3)}.wm-table-wrap{overflow: auto;max-height: 280px;border-radius: 10px;border: 1px solid var(--wm-sep)}.wm-table{width: 100%;border-collapse: collapse;font-size: 12.5px;font-variant-numeric: tabular-nums}.wm-table th{position: sticky;top: 0;text-align: left;padding: 7px 10px;font-weight: 600;font-size: 11.5px;color: var(--wm-text-2);background: var(--wm-surface);white-space: nowrap;border-bottom: 1px solid var(--wm-sep)}.wm-table td{padding: 7px 10px;border-bottom: 1px solid var(--wm-sep);white-space: nowrap;max-width: 220px;overflow: hidden;text-overflow: ellipsis}.wm-table tr:last-child td{border-bottom: 0}.wm-table .wm-num{text-align: right}.wm-more{display: block;width: 100%;margin-top: 8px;padding: 6px;border: 0;background: none;cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-accent)}.wm-sources-toggle{display: inline-flex;align-items: center;gap: 6px;align-self: flex-start;height: 28px;padding: 0 11px 0 9px;border: 1px solid var(--wm-sep);border-radius: 14px;background: var(--wm-solid);cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-text-2);box-shadow: var(--wm-card-shadow);transition: background 0.15s,transform 0.15s var(--wm-ease)}.wm-sources-toggle:hover{background: var(--wm-surface)}.wm-sources-toggle:active{transform: scale(0.97)}.wm-sources-toggle svg{width: 13px;height: 13px;transition: transform 0.25s var(--wm-ease)}.wm-sources-toggle[aria-expanded=\"true\"] svg.wm-chev{transform: rotate(180deg)}.wm-sources{display: flex;flex-direction: column;gap: 6px;animation: wm-in 0.28s var(--wm-ease) both}.wm-sources[hidden]{display: none}.wm-source{background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 13px;overflow: hidden;transition: border-color 0.25s,box-shadow 0.25s}.wm-source.wm-flash{border-color: var(--wm-accent);box-shadow: 0 0 0 3px var(--wm-accent-tint)}.wm-source-head{display: flex;align-items: center;gap: 10px;width: 100%;padding: 9px 11px;border: 0;background: none;text-align: left;cursor: pointer}.wm-source-badge{flex: none;display: grid;place-items: center;width: 22px;height: 22px;border-radius: 7px;font-size: 11.5px;font-weight: 700;color: var(--wm-accent);background: var(--wm-accent-tint)}.wm-source-text{min-width: 0;flex: 1}.wm-source-title{font-size: 13px;font-weight: 600;line-height: 1.25;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-source-section{font-size: 11.5px;color: var(--wm-text-3);white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-source-head svg{flex: none;width: 14px;height: 14px;color: var(--wm-text-3);transition: transform 0.25s var(--wm-ease)}.wm-source-head[aria-expanded=\"true\"] svg{transform: rotate(90deg)}.wm-source-body{padding: 0 11px 11px 43px;animation: wm-in 0.25s var(--wm-ease) both}.wm-source-body[hidden]{display: none}.wm-quote{margin: 0 0 8px;padding: 8px 10px;border-left: 3px solid var(--wm-accent);border-radius: 4px 9px 9px 4px;background: var(--wm-surface);font-size: 12.5px;color: var(--wm-text-2);line-height: 1.45}.wm-source-meta{display: flex;flex-wrap: wrap;align-items: center;gap: 4px 12px;font-size: 11.5px;color: var(--wm-text-3)}.wm-source-meta a{color: var(--wm-accent);font-weight: 600;text-decoration: none}.wm-source-meta a:hover{text-decoration: underline}.wm-file{display: flex;align-items: center;gap: 12px;padding: 10px 12px}.wm-file-icon{flex: none;width: 38px;height: 38px;border-radius: 10px;display: grid;place-items: center;font-size: 10px;font-weight: 800;letter-spacing: 0.03em;color: var(--wm-accent);background: var(--wm-accent-tint)}.wm-file-text{flex: 1;min-width: 0}.wm-file-name{font-size: 13.5px;font-weight: 600;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-file-meta{font-size: 11.5px;color: var(--wm-text-3)}.wm-note{font-size: 11.5px;color: var(--wm-text-3);padding: 0 4px}.wm-actions{display: flex;gap: 2px;margin-top: -2px;opacity: 0.6;transition: opacity 0.2s}.wm-turn:hover .wm-actions,.wm-actions:focus-within,.wm-turn:last-child .wm-actions,.wm-actions:has(.wm-menu:not([hidden])){opacity: 1}.wm-act{display: inline-flex;align-items: center;gap: 5px;height: 26px;padding: 0 8px;border: 0;border-radius: 8px;background: none;cursor: pointer;font-size: 12px;color: var(--wm-text-3);transition: background 0.15s,color 0.15s}.wm-act:hover{background: var(--wm-surface);color: var(--wm-text)}.wm-act svg{width: 14px;height: 14px}.wm-debug{font: 11px ui-monospace,Menlo,Consolas,monospace;color: var(--wm-text-3);padding: 0 4px}.wm-composer{padding: 8px 12px calc(12px + env(safe-area-inset-bottom,0px))}.wm-field{display: flex;align-items: flex-end;gap: 6px;padding: 5px 5px 5px 15px;border-radius: 24px;background: var(--wm-solid);border: 1px solid var(--wm-sep);box-shadow: var(--wm-card-shadow);transition: border-color 0.2s,box-shadow 0.2s}.wm-field:focus-within{border-color: color-mix(in srgb,var(--wm-accent) 55%,var(--wm-sep));box-shadow: 0 0 0 4px var(--wm-accent-tint)}.wm-input{flex: 1;min-width: 0;max-height: 120px;resize: none;border: 0;background: none;color: var(--wm-text);font: inherit;font-size: 15px;line-height: 1.4;padding: 6px 0;letter-spacing: inherit}.wm-input::placeholder{color: var(--wm-text-3)}.wm-input:focus-visible{outline: none}.wm-send{flex: none;width: 32px;height: 32px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-accent-ink);background: var(--wm-accent);transition: transform 0.18s var(--wm-ease),background 0.2s,opacity 0.2s}.wm-send:hover{transform: scale(1.06)}.wm-send:active{transform: scale(0.92)}.wm-send:disabled{cursor: default;transform: none;background: var(--wm-surface-2);color: var(--wm-text-3)}.wm-send svg{width: 16px;height: 16px}.wm-foot{text-align: center;padding-top: 7px;font-size: 11px;color: var(--wm-text-3)}.wm-float{position: fixed;bottom: 22px;z-index: 2147483000;display: flex;flex-direction: column;gap: 12px}.wm-float[data-side=\"right\"]{right: 22px;align-items: flex-end}.wm-float[data-side=\"left\"]{left: 22px;align-items: flex-start}.wm-panel{width: min(404px,calc(100vw - 28px));height: min(640px,calc(100vh - 112px));border-radius: var(--wm-radius);overflow: hidden;border: 1px solid var(--wm-sep);box-shadow: var(--wm-shadow);background: var(--wm-solid);transform-origin: bottom right;animation: wm-pop 0.32s var(--wm-ease) both}.wm-float[data-side=\"left\"] .wm-panel{transform-origin: bottom left}.wm-panel[hidden]{display: none}.wm-launcher{width: 56px;height: 56px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-accent-ink);background: linear-gradient(145deg,color-mix(in srgb,var(--wm-accent) 80%,#fff),var(--wm-accent));box-shadow: 0 10px 28px color-mix(in srgb,var(--wm-accent) 40%,transparent),0 2px 6px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.3);transition: transform 0.25s var(--wm-ease),box-shadow 0.25s}.wm-launcher:hover{transform: translateY(-2px) scale(1.04)}.wm-launcher:active{transform: scale(0.94)}.wm-launcher svg{width: 26px;height: 26px;transition: transform 0.3s var(--wm-ease),opacity 0.2s}.wm-skip{position: absolute;left: -9999px}@media (max-width: 520px){.wm-float{bottom: 14px}.wm-float[data-side=\"right\"]{right: 14px}.wm-float[data-side=\"left\"]{left: 14px}.wm-float[data-open=\"true\"]{inset: auto 0 0 0;gap: 0;align-items: stretch}.wm-float[data-open=\"true\"] .wm-launcher{display: none}.wm-float[data-open=\"true\"] .wm-panel{width: 100%;height: min(92dvh,100dvh - 24px);border-radius: 22px 22px 0 0;border-bottom: 0;transform-origin: bottom center;animation: wm-sheet 0.38s var(--wm-ease) both}.wm-input{font-size: 16px}}@keyframes wm-in{from{opacity: 0;transform: translateY(8px)}to{opacity: 1;transform: none}}@keyframes wm-pop{from{opacity: 0;transform: scale(0.94) translateY(10px)}to{opacity: 1;transform: none}}@keyframes wm-sheet{from{opacity: 0.4;transform: translateY(40px)}to{opacity: 1;transform: none}}@keyframes wm-dot{0%,60%,100%{opacity: 0.35;transform: translateY(0)}30%{opacity: 1;transform: translateY(-3px)}}@keyframes wm-blink{50%{opacity: 0}}@media (prefers-reduced-motion: reduce){.wm *,.wm *::before,.wm *::after{animation-duration: 0.01ms !important;animation-iteration-count: 1 !important;transition-duration: 0.01ms !important;scroll-behavior: auto !important}}@media print{.wm-float,.wm-actions{display: none !important}}";
+/**
+ * Streaming helpers shared by the React package and the dependency-free widget (no imports, so the widget build
+ * can inline the compiled file).
+ *
+ * A turn ends in exactly one of three ways, and the UI treats each differently:
+ *   done    the server sent its final event: answer, citations and everything else are complete and authorized.
+ *   stopped the person pressed Stop (or left): keep what was already shown, nothing was lost or failed.
+ *   failed  the connection broke, the server reported an error, or the stream ended without a final event.
+ *           Partial text is kept so it can be read, but it is never presented as a finished, cited answer.
+ */
+const INTERRUPTED_MESSAGE = "The response was interrupted before it finished.";
+/** Parse a server-sent-events body into JSON events. Tolerates chunk boundaries anywhere, and CRLF. */
+async function* readEvents(body) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const parse = (block) => {
+        const data = block
+            .split(/\r?\n/)
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5).replace(/^ /, ""))
+            .join("\n");
+        return data ? JSON.parse(data) : null; // comment-only blocks (": keep-alive") yield nothing
+    };
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (value)
+            buffer += decoder.decode(value, { stream: true });
+        if (done)
+            buffer += decoder.decode();
+        buffer = buffer.replace(/\r\n/g, "\n");
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+            const ev = parse(buffer.slice(0, idx));
+            buffer = buffer.slice(idx + 2);
+            if (ev)
+                yield ev;
+        }
+        if (done)
+            break;
+    }
+    const rest = buffer.trim() ? parse(buffer) : null; // a final event without its closing blank line
+    if (rest)
+        yield rest;
+}
+const isAbort = (err) => typeof err === "object" && err !== null && err.name === "AbortError";
+/** Drive one streamed turn to its outcome. Never throws. */
+async function consumeTurn(events, handlers = {}, signal) {
+    let partial = "";
+    let conversationId = null;
+    try {
+        for await (const ev of events) {
+            if (signal?.aborted)
+                return { kind: "stopped", partial, conversationId };
+            if (ev.type === "plan" && ev.conversation_id) {
+                conversationId = ev.conversation_id;
+                handlers.onConversation?.(conversationId);
+            }
+            else if (ev.type === "token" && typeof ev.text === "string") {
+                partial += ev.text;
+                handlers.onPartial?.(partial);
+            }
+            else if (ev.type === "final") {
+                const response = ev.response;
+                const id = (response && response.conversation_id) || conversationId;
+                return { kind: "done", response, conversationId: id ?? null };
+            }
+            else if (ev.type === "error") {
+                return { kind: "failed", message: ev.detail || "Something went wrong.", partial, conversationId, interrupted: false };
+            }
+        }
+    }
+    catch (err) {
+        if (signal?.aborted || isAbort(err))
+            return { kind: "stopped", partial, conversationId };
+        const message = err instanceof Error && err.message ? err.message : INTERRUPTED_MESSAGE;
+        const http = typeof err === "object" && err !== null && "status" in err; // an HTTP error before any text
+        return { kind: "failed", message: http ? message : INTERRUPTED_MESSAGE, partial, conversationId, interrupted: !http };
+    }
+    if (signal?.aborted)
+        return { kind: "stopped", partial, conversationId };
+    return { kind: "failed", message: INTERRUPTED_MESSAGE, partial, conversationId, interrupted: true };
+}
+
+/** Pure helpers for conversation history (shared by React and the widget; no imports). */
+/** Pair each question with its answer. A question without an answer (should not happen) is kept with `answer: null`. */
+function restoreTurns(conv) {
+    const turns = [];
+    const msgs = conv.messages;
+    for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (m.role !== "user")
+            continue;
+        const a = msgs[i + 1] && msgs[i + 1].role === "assistant" ? msgs[i + 1] : null;
+        turns.push({
+            id: m.id,
+            question: m.content,
+            answer: a ? a.content : null,
+            intent: (a && a.intent) || "document_qa",
+            conversationId: conv.id,
+            citations: a ? a.citations : [],
+            navigation: a ? a.navigation : [],
+            interrupted: !!(a && a.interrupted),
+            withheld: !!(a && a.withheld),
+        });
+        if (a)
+            i++;
+    }
+    return turns;
+}
+/** "just now", "5 min ago", "3 h ago", "yesterday", or a date: for the history list. `now` is injectable for tests. */
+function relativeTime(iso, now = Date.now()) {
+    if (!iso)
+        return "";
+    const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+    if (Number.isNaN(t))
+        return "";
+    const s = Math.max(0, Math.round((now - t) / 1000));
+    if (s < 45)
+        return "just now";
+    if (s < 3600)
+        return Math.round(s / 60) + " min ago";
+    if (s < 86400)
+        return Math.round(s / 3600) + " h ago";
+    if (s < 172800)
+        return "yesterday";
+    return new Date(t).toISOString().slice(0, 10);
+}
+
+const WM_CSS = ":host{all:initial}.wm{--wm-font: -apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"SF Pro Display\",\"Segoe UI Variable Text\",\"Segoe UI\",Roboto,\"Helvetica Neue\",Arial,sans-serif;--wm-accent: #4353d6;--wm-accent-ink: #ffffff;--wm-accent-tint: rgba(67,83,214,0.12);--wm-bg: rgba(255,255,255,0.84);--wm-solid: #ffffff;--wm-surface: #f2f2f7;--wm-surface-2: #e5e5ea;--wm-text: #1c1c1e;--wm-text-2: #636366;--wm-text-3: #8e8e93;--wm-sep: rgba(60,60,67,0.14);--wm-grid: rgba(60,60,67,0.14);--wm-danger: #c9302c;--wm-shadow: 0 28px 70px rgba(0,0,0,0.2),0 4px 14px rgba(0,0,0,0.08);--wm-card-shadow: 0 1px 2px rgba(0,0,0,0.05);--wm-radius: 22px;--wm-ease: cubic-bezier(0.22,1,0.36,1)}.wm[data-theme=\"dark\"]{--wm-accent: #7c89f5;--wm-accent-ink: #0b0d1f;--wm-accent-tint: rgba(124,137,245,0.18);--wm-bg: rgba(28,28,30,0.84);--wm-solid: #1c1c1e;--wm-surface: #2c2c2e;--wm-surface-2: #3a3a3c;--wm-text: #f5f5f7;--wm-text-2: #aeaeb2;--wm-text-3: #8e8e93;--wm-sep: rgba(255,255,255,0.12);--wm-grid: rgba(255,255,255,0.12);--wm-danger: #ff6b66;--wm-shadow: 0 28px 70px rgba(0,0,0,0.55),0 4px 14px rgba(0,0,0,0.4);--wm-card-shadow: none}@media (prefers-color-scheme: dark){.wm[data-theme=\"auto\"]{--wm-accent: #7c89f5;--wm-accent-ink: #0b0d1f;--wm-accent-tint: rgba(124,137,245,0.18);--wm-bg: rgba(28,28,30,0.84);--wm-solid: #1c1c1e;--wm-surface: #2c2c2e;--wm-surface-2: #3a3a3c;--wm-text: #f5f5f7;--wm-text-2: #aeaeb2;--wm-text-3: #8e8e93;--wm-sep: rgba(255,255,255,0.12);--wm-grid: rgba(255,255,255,0.12);--wm-danger: #ff6b66;--wm-shadow: 0 28px 70px rgba(0,0,0,0.55),0 4px 14px rgba(0,0,0,0.4);--wm-card-shadow: none}}.wm,.wm *,.wm *::before,.wm *::after{box-sizing: border-box}.wm{font-family: var(--wm-font);font-size: 15px;line-height: 1.45;letter-spacing: -0.011em;color: var(--wm-text);-webkit-font-smoothing: antialiased;text-size-adjust: 100%}.wm [hidden]{display: none !important}.wm button{font: inherit;color: inherit;letter-spacing: inherit}.wm :focus{outline: none}.wm :focus-visible{outline: 2px solid var(--wm-accent);outline-offset: 2px;border-radius: 8px}.wm-chat{display: flex;flex-direction: column;min-height: 0;height: 100%;background: var(--wm-bg);-webkit-backdrop-filter: saturate(180%) blur(28px);backdrop-filter: saturate(180%) blur(28px);overflow: hidden}.wm-inline{border: 1px solid var(--wm-sep);border-radius: var(--wm-radius);min-height: 420px}.wm-header{display: flex;align-items: center;justify-content: space-between;gap: 8px;padding: 14px 14px 12px 16px;border-bottom: 1px solid var(--wm-sep);background: color-mix(in srgb,var(--wm-solid) 55%,transparent)}.wm-title-wrap{display: flex;align-items: center;gap: 10px;min-width: 0}.wm-avatar{flex: none;width: 34px;height: 34px;border-radius: 11px;display: grid;place-items: center;color: var(--wm-accent-ink);background: linear-gradient(145deg,color-mix(in srgb,var(--wm-accent) 82%,#fff),var(--wm-accent));box-shadow: 0 1px 2px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.28)}.wm-avatar svg{width: 18px;height: 18px}.wm-title{font-size: 16px;font-weight: 650;letter-spacing: -0.02em;line-height: 1.2;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-subtitle{display: flex;align-items: center;gap: 6px;min-width: 0;font-size: 12px;color: var(--wm-text-3);line-height: 1.25}.wm-sub-text{overflow: hidden;text-overflow: ellipsis;white-space: nowrap}.wm-dot{flex: none;width: 7px;height: 7px;border-radius: 50%;background: var(--wm-text-3)}.wm-dot.wm-on{background: #34c759}.wm-subtitle a{flex: none;color: var(--wm-accent);font-weight: 600;text-decoration: none}.wm-subtitle a:hover{text-decoration: underline}.wm-header-actions{display: flex;gap: 6px;flex: none}.wm-icon-btn{width: 30px;height: 30px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-text-2);background: var(--wm-surface);transition: background 0.18s,transform 0.18s var(--wm-ease),color 0.18s}.wm-icon-btn:hover{background: var(--wm-surface-2);color: var(--wm-text)}.wm-icon-btn:active{transform: scale(0.92)}.wm-icon-btn svg{width: 16px;height: 16px}.wm-log{flex: 1;min-height: 0;overflow-y: auto;overscroll-behavior: contain;padding: 16px 14px 8px;scroll-behavior: smooth}.wm-log::-webkit-scrollbar{width: 8px}.wm-log::-webkit-scrollbar-thumb{background: var(--wm-sep);border-radius: 8px;border: 2px solid transparent;background-clip: content-box}.wm-empty{display: flex;flex-direction: column;align-items: center;text-align: center;padding: 28px 12px 8px;gap: 6px;animation: wm-in 0.5s var(--wm-ease) both}.wm-empty .wm-avatar{width: 52px;height: 52px;border-radius: 16px;margin-bottom: 8px}.wm-empty .wm-avatar svg{width: 26px;height: 26px}.wm-empty h2{margin: 0;font-size: 20px;font-weight: 700;letter-spacing: -0.025em}.wm-empty p{margin: 0;max-width: 28ch;font-size: 13.5px;color: var(--wm-text-2)}.wm-chips{display: flex;flex-direction: column;gap: 8px;width: 100%;margin-top: 18px}.wm-chip{text-align: left;cursor: pointer;padding: 11px 14px;border-radius: 14px;border: 1px solid var(--wm-sep);background: var(--wm-solid);color: var(--wm-text);font-size: 13.5px;line-height: 1.3;box-shadow: var(--wm-card-shadow);transition: transform 0.18s var(--wm-ease),background 0.18s,border-color 0.18s}.wm-chip:hover{background: var(--wm-surface);border-color: color-mix(in srgb,var(--wm-accent) 35%,var(--wm-sep))}.wm-chip:active{transform: scale(0.985)}.wm-turn{display: flex;flex-direction: column;gap: 10px;margin-bottom: 18px;animation: wm-in 0.35s var(--wm-ease) both}.wm-row{display: flex}.wm-row.wm-user{justify-content: flex-end}.wm-stack{display: flex;flex-direction: column;gap: 8px;min-width: 0;width: 100%}.wm-bubble{padding: 9px 14px;border-radius: 19px;max-width: 100%;overflow-wrap: anywhere}.wm-user .wm-bubble{max-width: 86%;background: var(--wm-accent);color: var(--wm-accent-ink);border-bottom-right-radius: 6px;font-size: 15px;white-space: pre-wrap}.wm-assistant .wm-bubble{background: var(--wm-surface);border-bottom-left-radius: 6px;align-self: flex-start}.wm-bubble.wm-error{background: color-mix(in srgb,var(--wm-danger) 12%,var(--wm-solid));color: var(--wm-danger)}.wm-retry{margin-left: 8px;border: 0;background: none;color: var(--wm-accent);font-weight: 600;cursor: pointer;padding: 0}.wm-rich>:first-child{margin-top: 0}.wm-rich>:last-child{margin-bottom: 0}.wm-rich p{margin: 0 0 8px;white-space: pre-wrap}.wm-rich ul,.wm-rich ol{margin: 0 0 8px;padding-left: 1.25em}.wm-rich li{margin: 2px 0;padding-left: 2px}.wm-rich strong{font-weight: 650}.wm-rich code{font: 12.5px/1.4 ui-monospace,\"SF Mono\",Menlo,Consolas,monospace;background: var(--wm-surface-2);padding: 1px 5px;border-radius: 5px}.wm-rich a{color: var(--wm-accent);text-decoration: none;word-break: break-all}.wm-rich a:hover{text-decoration: underline}.wm-cite{display: inline-grid;place-items: center;min-width: 17px;height: 17px;padding: 0 4px;margin: 0 1px;border: 0;border-radius: 9px;cursor: pointer;vertical-align: 1px;font-size: 10.5px;font-weight: 650;line-height: 1;color: var(--wm-accent);background: var(--wm-accent-tint);transition: transform 0.15s var(--wm-ease),background 0.15s}.wm-cite:hover{background: color-mix(in srgb,var(--wm-accent) 26%,transparent);transform: translateY(-1px)}.wm-typing{display: inline-flex;gap: 4px;padding: 6px 2px}.wm-typing i{width: 7px;height: 7px;border-radius: 50%;background: var(--wm-text-3);animation: wm-dot 1.2s infinite ease-in-out}.wm-typing i:nth-child(2){animation-delay: 0.16s}.wm-typing i:nth-child(3){animation-delay: 0.32s}.wm-caret::after{content: \"\";display: inline-block;width: 2px;height: 1em;margin-left: 2px;vertical-align: -2px;background: var(--wm-accent);animation: wm-blink 1s steps(2) infinite}.wm-card{position: relative;background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 16px;box-shadow: var(--wm-card-shadow)}.wm-card-head{display: flex;align-items: flex-start;justify-content: space-between;gap: 8px;padding: 12px 12px 4px 14px}.wm-card-title{font-size: 13.5px;font-weight: 650;letter-spacing: -0.01em;line-height: 1.25}.wm-card-sub{font-size: 11.5px;color: var(--wm-text-3);margin-top: 2px}.wm-card-body{padding: 4px 12px 12px}.wm-card-foot{padding: 8px 14px 10px;border-top: 1px solid var(--wm-sep);font-size: 11.5px;color: var(--wm-text-3)}.wm-menu-wrap{position: relative;flex: none}.wm-btn-sm{display: inline-flex;align-items: center;gap: 4px;height: 28px;padding: 0 10px;border: 0;border-radius: 14px;cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-accent);background: var(--wm-accent-tint);transition: transform 0.15s var(--wm-ease),background 0.15s}.wm-btn-sm:hover{background: color-mix(in srgb,var(--wm-accent) 22%,transparent)}.wm-btn-sm:active{transform: scale(0.96)}.wm-btn-sm svg{width: 13px;height: 13px}.wm-menu{position: absolute;z-index: 5;left: 0;top: calc(100% + 6px);width: max-content;min-width: 196px;max-width: min(280px,78vw);padding: 6px;background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 14px;box-shadow: 0 14px 40px rgba(0,0,0,0.22);transform-origin: top left;animation: wm-pop 0.18s var(--wm-ease) both}.wm-menu.wm-right{left: auto;right: 0;transform-origin: top right}.wm-menu.wm-up{top: auto;bottom: calc(100% + 6px);transform-origin: bottom left}.wm-menu.wm-up.wm-right{transform-origin: bottom right}.wm-turn:has(.wm-menu:not([hidden])){position: relative;z-index: 20}.wm-menu[hidden]{display: none}.wm-menu-label{padding: 6px 10px 4px;font-size: 11px;font-weight: 600;letter-spacing: 0.02em;text-transform: uppercase;color: var(--wm-text-3)}.wm-menu-item{display: flex;align-items: center;justify-content: space-between;gap: 12px;width: 100%;padding: 8px 10px;border: 0;border-radius: 9px;background: none;cursor: pointer;font-size: 13.5px;text-align: left}.wm-menu-item:hover{background: var(--wm-accent);color: var(--wm-accent-ink)}.wm-menu-item{white-space: nowrap}.wm-menu-item small{font-size: 11px;opacity: 0.6}.wm-menu-sep{height: 1px;margin: 5px 4px;background: var(--wm-sep)}.wm-chart{position: relative}.wm-chart svg{display: block;width: 100%;height: auto;overflow: visible;color: var(--wm-text-3)}.wm-chart [data-wm-mark]{transition: opacity 0.15s,filter 0.15s;cursor: default}.wm-chart:hover [data-wm-mark]{opacity: 0.62}.wm-chart [data-wm-mark]:hover,.wm-chart [data-wm-mark]:focus{opacity: 1;filter: brightness(1.06)}.wm-tooltip{position: absolute;z-index: 3;pointer-events: none;padding: 6px 9px;border-radius: 10px;white-space: nowrap;font-size: 12px;line-height: 1.3;color: #fff;background: rgba(28,28,30,0.92);box-shadow: 0 6px 18px rgba(0,0,0,0.25);transform: translate(-50%,calc(-100% - 8px));animation: wm-in 0.12s ease-out both}.wm-tooltip b{display: block;font-weight: 600}.wm-tooltip span{opacity: 0.8}.wm-tooltip[hidden]{display: none}.wm-legend{display: flex;flex-wrap: wrap;gap: 4px 14px;padding-top: 6px;font-size: 11.5px;color: var(--wm-text-2)}.wm-legend span{display: inline-flex;align-items: center;gap: 6px}.wm-legend i{width: 9px;height: 9px;border-radius: 3px}.wm-empty-chart{padding: 18px 4px;font-size: 13px;color: var(--wm-text-3)}.wm-table-wrap{overflow: auto;max-height: 280px;border-radius: 10px;border: 1px solid var(--wm-sep)}.wm-table{width: 100%;border-collapse: collapse;font-size: 12.5px;font-variant-numeric: tabular-nums}.wm-table th{position: sticky;top: 0;text-align: left;padding: 7px 10px;font-weight: 600;font-size: 11.5px;color: var(--wm-text-2);background: var(--wm-surface);white-space: nowrap;border-bottom: 1px solid var(--wm-sep)}.wm-table td{padding: 7px 10px;border-bottom: 1px solid var(--wm-sep);white-space: nowrap;max-width: 220px;overflow: hidden;text-overflow: ellipsis}.wm-table tr:last-child td{border-bottom: 0}.wm-table .wm-num{text-align: right}.wm-more{display: block;width: 100%;margin-top: 8px;padding: 6px;border: 0;background: none;cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-accent)}.wm-sources-toggle{display: inline-flex;align-items: center;gap: 6px;align-self: flex-start;height: 28px;padding: 0 11px 0 9px;border: 1px solid var(--wm-sep);border-radius: 14px;background: var(--wm-solid);cursor: pointer;font-size: 12.5px;font-weight: 600;color: var(--wm-text-2);box-shadow: var(--wm-card-shadow);transition: background 0.15s,transform 0.15s var(--wm-ease)}.wm-sources-toggle:hover{background: var(--wm-surface)}.wm-sources-toggle:active{transform: scale(0.97)}.wm-sources-toggle svg{width: 13px;height: 13px;transition: transform 0.25s var(--wm-ease)}.wm-sources-toggle[aria-expanded=\"true\"] svg.wm-chev{transform: rotate(180deg)}.wm-sources{display: flex;flex-direction: column;gap: 6px;animation: wm-in 0.28s var(--wm-ease) both}.wm-sources[hidden]{display: none}.wm-source{background: var(--wm-solid);border: 1px solid var(--wm-sep);border-radius: 13px;overflow: hidden;transition: border-color 0.25s,box-shadow 0.25s}.wm-source.wm-flash{border-color: var(--wm-accent);box-shadow: 0 0 0 3px var(--wm-accent-tint)}.wm-source-head{display: flex;align-items: center;gap: 10px;width: 100%;padding: 9px 11px;border: 0;background: none;text-align: left;cursor: pointer}.wm-source-badge{flex: none;display: grid;place-items: center;width: 22px;height: 22px;border-radius: 7px;font-size: 11.5px;font-weight: 700;color: var(--wm-accent);background: var(--wm-accent-tint)}.wm-source-text{min-width: 0;flex: 1}.wm-source-title{font-size: 13px;font-weight: 600;line-height: 1.25;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-source-section{font-size: 11.5px;color: var(--wm-text-3);white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-source-head svg{flex: none;width: 14px;height: 14px;color: var(--wm-text-3);transition: transform 0.25s var(--wm-ease)}.wm-source-head[aria-expanded=\"true\"] svg{transform: rotate(90deg)}.wm-source-body{padding: 0 11px 11px 43px;animation: wm-in 0.25s var(--wm-ease) both}.wm-source-body[hidden]{display: none}.wm-quote{margin: 0 0 8px;padding: 8px 10px;border-left: 3px solid var(--wm-accent);border-radius: 4px 9px 9px 4px;background: var(--wm-surface);font-size: 12.5px;color: var(--wm-text-2);line-height: 1.45}.wm-source-meta{display: flex;flex-wrap: wrap;align-items: center;gap: 4px 12px;font-size: 11.5px;color: var(--wm-text-3)}.wm-source-meta a{color: var(--wm-accent);font-weight: 600;text-decoration: none}.wm-source-meta a:hover{text-decoration: underline}.wm-file{display: flex;align-items: center;gap: 12px;padding: 10px 12px}.wm-file-icon{flex: none;width: 38px;height: 38px;border-radius: 10px;display: grid;place-items: center;font-size: 10px;font-weight: 800;letter-spacing: 0.03em;color: var(--wm-accent);background: var(--wm-accent-tint)}.wm-file-text{flex: 1;min-width: 0}.wm-file-name{font-size: 13.5px;font-weight: 600;white-space: nowrap;overflow: hidden;text-overflow: ellipsis}.wm-file-meta{font-size: 11.5px;color: var(--wm-text-3)}.wm-note{font-size: 11.5px;color: var(--wm-text-3);padding: 0 4px}.wm-actions{display: flex;gap: 2px;margin-top: -2px;opacity: 0.6;transition: opacity 0.2s}.wm-turn:hover .wm-actions,.wm-actions:focus-within,.wm-turn:last-child .wm-actions,.wm-actions:has(.wm-menu:not([hidden])){opacity: 1}.wm-act{display: inline-flex;align-items: center;gap: 5px;height: 26px;padding: 0 8px;border: 0;border-radius: 8px;background: none;cursor: pointer;font-size: 12px;color: var(--wm-text-3);transition: background 0.15s,color 0.15s}.wm-act:hover{background: var(--wm-surface);color: var(--wm-text)}.wm-act svg{width: 14px;height: 14px}.wm-debug{font: 11px ui-monospace,Menlo,Consolas,monospace;color: var(--wm-text-3);padding: 0 4px}.wm-composer{padding: 8px 12px calc(12px + env(safe-area-inset-bottom,0px))}.wm-field{display: flex;align-items: flex-end;gap: 6px;padding: 5px 5px 5px 15px;border-radius: 24px;background: var(--wm-solid);border: 1px solid var(--wm-sep);box-shadow: var(--wm-card-shadow);transition: border-color 0.2s,box-shadow 0.2s}.wm-field:focus-within{border-color: color-mix(in srgb,var(--wm-accent) 55%,var(--wm-sep));box-shadow: 0 0 0 4px var(--wm-accent-tint)}.wm-input{flex: 1;min-width: 0;max-height: 120px;resize: none;border: 0;background: none;color: var(--wm-text);font: inherit;font-size: 15px;line-height: 1.4;padding: 6px 0;letter-spacing: inherit}.wm-input::placeholder{color: var(--wm-text-3)}.wm-input:focus-visible{outline: none}.wm-send{flex: none;width: 32px;height: 32px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-accent-ink);background: var(--wm-accent);transition: transform 0.18s var(--wm-ease),background 0.2s,opacity 0.2s}.wm-send:hover{transform: scale(1.06)}.wm-send:active{transform: scale(0.92)}.wm-send:disabled{cursor: default;transform: none;background: var(--wm-surface-2);color: var(--wm-text-3)}.wm-send svg{width: 16px;height: 16px}.wm-foot{text-align: center;padding-top: 7px;font-size: 11px;color: var(--wm-text-3)}.wm-float{position: fixed;bottom: 22px;z-index: 2147483000;display: flex;flex-direction: column;gap: 12px}.wm-float[data-side=\"right\"]{right: 22px;align-items: flex-end}.wm-float[data-side=\"left\"]{left: 22px;align-items: flex-start}.wm-panel{width: min(404px,calc(100vw - 28px));height: min(640px,calc(100vh - 112px));border-radius: var(--wm-radius);overflow: hidden;border: 1px solid var(--wm-sep);box-shadow: var(--wm-shadow);background: var(--wm-solid);transform-origin: bottom right;animation: wm-pop 0.32s var(--wm-ease) both}.wm-float[data-side=\"left\"] .wm-panel{transform-origin: bottom left}.wm-panel[hidden]{display: none}.wm-launcher{width: 56px;height: 56px;border: 0;border-radius: 50%;cursor: pointer;display: grid;place-items: center;color: var(--wm-accent-ink);background: linear-gradient(145deg,color-mix(in srgb,var(--wm-accent) 80%,#fff),var(--wm-accent));box-shadow: 0 10px 28px color-mix(in srgb,var(--wm-accent) 40%,transparent),0 2px 6px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.3);transition: transform 0.25s var(--wm-ease),box-shadow 0.25s}.wm-launcher:hover{transform: translateY(-2px) scale(1.04)}.wm-launcher:active{transform: scale(0.94)}.wm-launcher svg{width: 26px;height: 26px;transition: transform 0.3s var(--wm-ease),opacity 0.2s}.wm-skip{position: absolute;left: -9999px}@media (max-width: 520px){.wm-float{bottom: 14px}.wm-float[data-side=\"right\"]{right: 14px}.wm-float[data-side=\"left\"]{left: 14px}.wm-float[data-open=\"true\"]{inset: auto 0 0 0;gap: 0;align-items: stretch}.wm-float[data-open=\"true\"] .wm-launcher{display: none}.wm-float[data-open=\"true\"] .wm-panel{width: 100%;height: min(92dvh,100dvh - 24px);border-radius: 22px 22px 0 0;border-bottom: 0;transform-origin: bottom center;animation: wm-sheet 0.38s var(--wm-ease) both}.wm-input{font-size: 16px}}.wm [hidden]{display: none !important}.wm-icon-btn.wm-active{background: var(--wm-accent-tint);color: var(--wm-accent)}.wm-send.wm-stop{background: var(--wm-text);color: var(--wm-solid)}.wm-panel-body{flex: 1;min-height: 0;overflow-y: auto;padding: 14px;display: flex;flex-direction: column;gap: 10px}.wm-panel-title{margin: 0;font-size: 15px;font-weight: 650;color: var(--wm-text)}.wm-hint{margin: 0;font-size: 12.5px;color: var(--wm-text-2);line-height: 1.5}.wm-list{list-style: none;margin: 0;padding: 0;display: flex;flex-direction: column;gap: 6px}.wm-list-item{display: flex;align-items: center;gap: 4px;border-radius: 12px;background: var(--wm-surface)}.wm-list-item.wm-current{box-shadow: inset 0 0 0 1.5px var(--wm-accent)}.wm-list-main{flex: 1;min-width: 0;display: flex;flex-direction: column;gap: 2px;text-align: left;border: 0;background: none;color: inherit;font: inherit;padding: 10px 12px;cursor: pointer;border-radius: 12px}.wm-list-title{font-size: 13.5px;font-weight: 600;color: var(--wm-text);overflow: hidden;text-overflow: ellipsis;white-space: nowrap}.wm-list-meta{font-size: 11.5px;color: var(--wm-text-3)}.wm-confirm{display: inline-flex;gap: 6px;padding-right: 8px}.wm-btn-sm.wm-danger{color: var(--wm-danger)}.wm-search-form{display: flex;gap: 8px;align-items: center}.wm-search-input{flex: 1;min-width: 0;border: 0;border-radius: 14px;background: var(--wm-surface);color: var(--wm-text);font: inherit;font-size: 14px;padding: 10px 12px}.wm-result{padding: 10px 12px;border-radius: 12px;background: var(--wm-surface);display: flex;flex-direction: column;gap: 6px}.wm-result-title{font-size: 13.5px;font-weight: 600;color: var(--wm-text)}.wm-result .wm-quote{margin: 0;background: var(--wm-solid)}.wm-partial{opacity: 0.85}.wm-withheld{font-style: italic;color: var(--wm-text-2)}@media (max-width: 520px){.wm-search-input{font-size: 16px}}@keyframes wm-in{from{opacity: 0;transform: translateY(8px)}to{opacity: 1;transform: none}}@keyframes wm-pop{from{opacity: 0;transform: scale(0.94) translateY(10px)}to{opacity: 1;transform: none}}@keyframes wm-sheet{from{opacity: 0.4;transform: translateY(40px)}to{opacity: 1;transform: none}}@keyframes wm-dot{0%,60%,100%{opacity: 0.35;transform: translateY(0)}30%{opacity: 1;transform: translateY(-3px)}}@keyframes wm-blink{50%{opacity: 0}}@media (prefers-reduced-motion: reduce){.wm *,.wm *::before,.wm *::after{animation-duration: 0.01ms !important;animation-iteration-count: 1 !important;transition-duration: 0.01ms !important;scroll-behavior: auto !important}}@media print{.wm-float,.wm-actions{display: none !important}}";
 /* ---- WebMind widget UI ------------------------------------------------------------------------------
  * Plain-DOM implementation of the same interface as the React components. It runs inside the bundle
  * produced by scripts/build-widget.mjs, after the shared core (rich text, chart layout, exports, icons)
@@ -698,6 +832,9 @@ if (WM_SCRIPT) {
   const streaming = attr("data-streaming", "true") !== "false";
   let conversationId = null;
   let busy = false;
+  let inflight = null; // AbortController of the answer being generated
+  let me = null;
+  let view = "chat";
 
   // ------------------------------------------------------------------ tiny DOM helpers
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -737,7 +874,10 @@ if (WM_SCRIPT) {
   const log = h("div", { class: "wm-log", role: "log", "aria-live": "polite" });
   const input = h("textarea", { class: "wm-input", rows: 1, maxlength: 4000, placeholder: "Ask a question", "aria-label": "Your question" });
   const sendBtn = h("button", { class: "wm-send", type: "submit", "aria-label": "Send", disabled: true }, [icon("send", 16)]);
-  const newBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "New conversation", title: "New conversation", hidden: true, onclick: () => resetConversation() }, [icon("compose")]);
+  const newBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "New conversation", title: "New conversation", hidden: true, onclick: () => { resetConversation(); setView("chat"); } }, [icon("compose")]);
+  const searchBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Search", title: "Search", "aria-pressed": "false", onclick: () => setView(view === "search" ? "chat" : "search") }, [icon("search")]);
+  const histBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Conversation history", title: "History", "aria-pressed": "false", hidden: true, onclick: () => setView(view === "history" ? "chat" : "history") }, [icon("history")]);
+  const sideBody = h("div", { class: "wm-panel-body", hidden: true });
   const closeBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Close", title: "Close", onclick: () => setOpen(false) }, [icon("close")]);
   const form = h("form", { class: "wm-composer" }, [h("div", { class: "wm-field" }, [input, sendBtn])]);
   const chat = h("section", { class: "wm-chat", "aria-label": title }, [
@@ -746,8 +886,9 @@ if (WM_SCRIPT) {
         h("div", { class: "wm-avatar" }, [icon("sparkle", 18)]),
         h("div", { style: "min-width:0" }, [h("div", { class: "wm-title", text: title }), subEl]),
       ]),
-      h("div", { class: "wm-header-actions" }, [newBtn, closeBtn]),
+      h("div", { class: "wm-header-actions" }, [searchBtn, histBtn, newBtn, closeBtn]),
     ]),
+    sideBody,
     log,
     form,
   ]);
@@ -1067,9 +1208,11 @@ if (WM_SCRIPT) {
   }
 
   // ---------------------------------------------------------------- who am I
-  function showIdentity(me) {
+  function showIdentity(who) {
+    me = who;
     subEl.replaceChildren();
     if (subtitleAttr) return void subEl.append(h("span", { class: "wm-sub-text", text: subtitleAttr }));
+    histBtn.hidden = !(me && me.authenticated);
     if (!me) return void subEl.append(h("span", { class: "wm-sub-text", text: "Answers cite their sources" }));
     const label = me.authenticated ? "Signed in as " + me.user_id + (me.roles.length ? " · " + me.roles.join(", ") : "") : "Public visitor";
     subEl.append(h("span", { class: "wm-dot" + (me.authenticated ? " wm-on" : "") }), h("span", { class: "wm-sub-text", text: label }));
@@ -1099,39 +1242,29 @@ if (WM_SCRIPT) {
   const authHeaders = (token) => Object.assign({ "Content-Type": "application/json" }, token ? { Authorization: "Bearer " + token } : {});
   const httpError = (r) => new Error(r.status === 429 ? "Too many requests, please wait a minute." : "The assistant is unavailable (" + r.status + ").");
 
-  async function chatOnce(question, token) {
-    const r = await fetch(endpoint + "/v1/chat", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }) });
+  async function chatOnce(question, token, signal) {
+    const r = await fetch(endpoint + "/v1/chat", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }), signal });
     if (!r.ok) throw httpError(r);
     return r.json();
   }
-  async function chatStream(question, token, onToken) {
-    const r = await fetch(endpoint + "/v1/chat/stream", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }) });
-    if (!r.ok || !r.body) {
-      if (r.status === 401 || r.status === 429) throw httpError(r);
-      return chatOnce(question, token); // streaming unavailable: fall back to a single response
+  /** One streamed turn -> a TurnOutcome (see core/stream): done, stopped or failed. */
+  async function chatStream(question, token, handlers, signal) {
+    let r;
+    try {
+      r = await fetch(endpoint + "/v1/chat/stream", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }), signal });
+    } catch (e) {
+      return consumeTurn((async function* () { throw e; })(), handlers, signal);
     }
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    let final = null;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf("\n\n")) !== -1) {
-        const block = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
-        if (!data) continue;
-        const ev = JSON.parse(data);
-        if (ev.type === "token") onToken(ev.text);
-        else if (ev.type === "final") final = ev.response;
-        else if (ev.type === "error") throw new Error("The assistant ran into a problem. Please try again.");
+    if (!r.ok || !r.body) {
+      if (r.status === 401 || r.status === 429) return { kind: "failed", message: httpError(r).message, partial: "", conversationId: null, interrupted: false };
+      try {
+        const res = await chatOnce(question, token, signal); // streaming unavailable: fall back to a single response
+        return { kind: "done", response: res, conversationId: res.conversation_id || null };
+      } catch (e) {
+        return consumeTurn((async function* () { throw e; })(), handlers, signal);
       }
     }
-    if (!final) throw new Error("The response was interrupted. Please try again.");
-    return final;
+    return consumeTurn(readEvents(r.body), handlers, signal);
   }
   async function downloadExport(ref, note) {
     try {
@@ -1157,8 +1290,8 @@ if (WM_SCRIPT) {
     ]);
     log.append(emptyEl);
   }
-  function resetConversation() {
-    if (busy) return;
+  function resetConversation(force) {
+    if (busy && !force) return;
     conversationId = null;
     log.replaceChildren();
     newBtn.hidden = true;
@@ -1169,8 +1302,9 @@ if (WM_SCRIPT) {
   async function send(question) {
     const q = question.trim();
     if (!q || busy) return;
-    busy = true;
-    sendBtn.disabled = true;
+    setBusy(true);
+    const ctl = new AbortController();
+    inflight = ctl;
     input.value = "";
     input.style.height = "auto";
     if (emptyEl) {
@@ -1184,29 +1318,41 @@ if (WM_SCRIPT) {
     log.append(h("article", { class: "wm-turn" }, [h("div", { class: "wm-row wm-user" }, [h("div", { class: "wm-bubble", text: q })]), h("div", { class: "wm-row wm-assistant" }, [stack])]));
     toBottom();
 
+    const failWith = (message, partial, retry) => {
+      bubbleHost.classList.remove("wm-caret");
+      bubbleHost.classList.remove("wm-error");
+      bubbleHost.removeAttribute("role");
+      if (partial) {
+        renderRich(bubbleHost, partial);
+        bubbleHost.classList.add("wm-partial");
+      } else bubbleHost.remove();
+      const note = h("div", { class: retry === "error" ? "wm-bubble wm-error" : "wm-note", role: retry === "error" ? "alert" : "status" }, [
+        document.createTextNode(message + (retry === "error" && partial ? " What was written above is incomplete and has no sources." : "")),
+        h("button", { class: "wm-retry", type: "button", text: retry === "error" ? "Try again" : "Ask again", onclick: () => send(q) }),
+      ]);
+      stack.append(note);
+    };
     try {
       const token = await getToken();
-      let partial = "";
-      const onToken = (t) => {
-        partial += t;
+      const onPartial = (partial) => {
         bubbleHost.classList.add("wm-caret");
         renderRich(bubbleHost, partial);
         toBottom();
       };
-      const res = streaming ? await chatStream(q, token, onToken) : await chatOnce(q, token);
-      conversationId = res.conversation_id || conversationId;
-      renderFinal(res, q, stack, bubbleHost);
+      let outcome;
+      if (streaming) outcome = await chatStream(q, token, { onPartial, onConversation: (id) => { conversationId = id; } }, ctl.signal);
+      else outcome = { kind: "done", response: await chatOnce(q, token, ctl.signal) };
+      if (outcome.kind === "done") {
+        conversationId = outcome.response.conversation_id || conversationId;
+        renderFinal(outcome.response, q, stack, bubbleHost);
+      } else if (outcome.kind === "stopped") failWith("Stopped.", outcome.partial, "stopped");
+      else failWith(outcome.message, outcome.partial, "error");
     } catch (err) {
-      bubbleHost.classList.remove("wm-caret");
-      bubbleHost.classList.add("wm-error");
-      bubbleHost.setAttribute("role", "alert");
-      bubbleHost.replaceChildren(
-        document.createTextNode(err && err.message ? err.message : "Something went wrong."),
-        h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: () => send(q) }),
-      );
+      if (ctl.signal.aborted) failWith("Stopped.", "", "stopped");
+      else failWith(err && err.message ? err.message : "Something went wrong.", "", "error");
     } finally {
-      busy = false;
-      sendBtn.disabled = !input.value.trim();
+      inflight = null;
+      setBusy(false);
       toBottom();
     }
   }
@@ -1233,17 +1379,181 @@ if (WM_SCRIPT) {
     stack.append(actionsEl(ctx, stack));
   }
 
+  // ------------------------------------------------------------- search and history views
+  function setView(next) {
+    view = next;
+    const chatView = next === "chat";
+    log.hidden = !chatView;
+    form.hidden = !chatView;
+    sideBody.hidden = chatView;
+    searchBtn.setAttribute("aria-pressed", String(next === "search"));
+    histBtn.setAttribute("aria-pressed", String(next === "history"));
+    searchBtn.classList.toggle("wm-active", next === "search");
+    histBtn.classList.toggle("wm-active", next === "history");
+    sideBody.replaceChildren();
+    if (next === "search") renderSearch();
+    else if (next === "history") renderHistory();
+    else input.focus({ preventScroll: true });
+  }
+  const hint = (text) => h("p", { class: "wm-hint", text });
+  const clipText = (s, n) => (s.length > n ? s.slice(0, n).replace(/\s+\S*$/, "") + "…" : s);
+
+  function renderSearch() {
+    const field = h("input", { type: "search", class: "wm-search-input", "aria-label": "Search", placeholder: "Search the content you can access", maxlength: 500 });
+    const go = h("button", { type: "submit", class: "wm-send", "aria-label": "Run search", disabled: true }, [icon("search", 16)]);
+    const out = h("div", { "aria-live": "polite" }, [hint("Find the pages and passages behind an answer. Results only include content you are allowed to see.")]);
+    let ctl = null;
+    field.addEventListener("input", () => (go.disabled = !field.value.trim()));
+    const run = async (q) => {
+      if (ctl) ctl.abort();
+      const mine = (ctl = new AbortController());
+      out.replaceChildren(hint("Searching…"));
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/search", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ query: q, top_k: 8 }), signal: mine.signal });
+        if (!r.ok) throw Object.assign(new Error("search"), { status: r.status });
+        const results = (await r.json()).results || [];
+        if (mine.signal.aborted) return;
+        if (!results.length) return void out.replaceChildren(hint("No results for “" + q + "”. Try different words, or ask the assistant."));
+        out.replaceChildren(
+          hint(results.length + (results.length === 1 ? " result" : " results") + " for “" + q + "”"),
+          h("ul", { class: "wm-list wm-results", "aria-label": "Search results" }, results.map((x) => {
+            const href = safeHttpUrl(x.anchor_url || x.url);
+            const title = x.title || href || "Source";
+            const when = ((x.freshness && x.freshness.last_synced_at) || "").slice(0, 10);
+            const meta = [];
+            if (when) meta.push(h("span", { text: "Indexed " + when }));
+            if (href) meta.push(h("a", { href, target: "_blank", rel: "noopener noreferrer", text: "Open source ↗" }));
+            meta.push(h("button", { class: "wm-retry", type: "button", text: "Ask about this", onclick: () => { setView("chat"); send("Tell me about " + (x.heading && x.heading !== x.title ? x.heading + " in " : "") + title); } }));
+            return h("li", { class: "wm-result" }, [
+              h("div", { class: "wm-result-title", text: title }),
+              x.heading && x.heading !== x.title ? h("div", { class: "wm-source-section", text: x.heading }) : null,
+              h("blockquote", { class: "wm-quote", text: clipText(x.text || "", 320) }),
+              h("div", { class: "wm-source-meta" }, meta),
+            ]);
+          })),
+        );
+      } catch (e) {
+        if (mine.signal.aborted) return;
+        out.replaceChildren(h("div", { class: "wm-note", role: "alert" }, [document.createTextNode(e && e.status === 403 ? "You do not have access to search this content. " : "Search is unavailable right now. "), h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: () => run(q) })]));
+      }
+    };
+    const form2 = h("form", { role: "search", class: "wm-search-form", onsubmit: (e) => { e.preventDefault(); const q = field.value.trim(); if (q) run(q); } }, [field, go]);
+    sideBody.append(form2, out);
+    field.focus({ preventScroll: true });
+  }
+
+  async function renderHistory() {
+    const list = h("div", { "aria-busy": "true" }, [hint("Loading…")]);
+    sideBody.append(h("h2", { class: "wm-panel-title", text: "Your conversations" }), list);
+    const failed = (text, retry) => list.replaceChildren(h("div", { class: "wm-note", role: "alert" }, [document.createTextNode(text + " "), h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: retry })]));
+    const load = async () => {
+      list.setAttribute("aria-busy", "true");
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/conversations", { headers: authHeaders(token) });
+        if (!r.ok) throw new Error("x");
+        const items = (await r.json()).items || [];
+        list.setAttribute("aria-busy", "false");
+        if (!items.length) return void list.replaceChildren(hint("No saved conversations yet. Ask a question and it will appear here."));
+        list.replaceChildren(h("ul", { class: "wm-list", "aria-label": "Saved conversations" }, items.map((c) => historyRow(c, load))));
+      } catch (e) {
+        list.setAttribute("aria-busy", "false");
+        failed("Your conversations could not be loaded.", load);
+      }
+    };
+    load();
+  }
+  function historyRow(c, reload) {
+    const li = h("li", { class: "wm-list-item" + (c.id === conversationId ? " wm-current" : "") });
+    const draw = (confirming) => {
+      const main = h("button", { class: "wm-list-main", type: "button", onclick: () => openConversation(c.id) }, [
+        h("span", { class: "wm-list-title", text: c.title || "Conversation" }),
+        h("span", { class: "wm-list-meta", text: relativeTime(c.updated_at) }),
+      ]);
+      const tail = confirming
+        ? h("span", { class: "wm-confirm", role: "group", "aria-label": "Delete this conversation?" }, [
+            h("button", { class: "wm-btn-sm wm-danger", type: "button", text: "Delete", onclick: () => remove() }),
+            h("button", { class: "wm-btn-sm", type: "button", text: "Keep", onclick: () => draw(false) }),
+          ])
+        : h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Delete conversation: " + (c.title || "Conversation"), onclick: () => draw(true) }, [icon("trash", 15)]);
+      li.replaceChildren(main, tail);
+    };
+    async function remove() {
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/conversations/" + encodeURIComponent(c.id), { method: "DELETE", headers: authHeaders(token) });
+        if (!r.ok && r.status !== 404) throw new Error("x");
+        if (conversationId === c.id) resetConversation(true);
+        reload();
+      } catch (e) {
+        draw(false);
+        li.append(h("div", { class: "wm-note", role: "alert", text: "The conversation could not be deleted." }));
+      }
+    }
+    draw(false);
+    return li;
+  }
+  async function openConversation(id) {
+    if (busy) return;
+    try {
+      const token = await getToken();
+      const r = await fetch(endpoint + "/v1/conversations/" + encodeURIComponent(id), { headers: authHeaders(token) });
+      if (!r.ok) throw new Error("x");
+      const conv = await r.json();
+      resetConversation(true);
+      conversationId = conv.id;
+      if (emptyEl) {
+        emptyEl.remove();
+        emptyEl = null;
+      }
+      newBtn.hidden = false;
+      for (const rt of restoreTurns(conv)) {
+        const bubbleHost = h("div", { class: "wm-bubble" + (rt.withheld ? " wm-withheld" : "") });
+        const stack = h("div", { class: "wm-stack" }, [bubbleHost]);
+        log.append(h("article", { class: "wm-turn" }, [h("div", { class: "wm-row wm-user" }, [h("div", { class: "wm-bubble", text: rt.question })]), h("div", { class: "wm-row wm-assistant" }, [stack])]));
+        if (rt.answer === null) continue;
+        const res = { answer: rt.answer, intent: rt.intent, conversation_id: rt.conversationId, citations: rt.citations, navigation: rt.navigation, tools: [], warnings: [] };
+        if (rt.withheld || rt.interrupted) {
+          renderRich(bubbleHost, res.answer);
+          if (rt.interrupted) stack.append(h("div", { class: "wm-note", role: "status", text: "This answer was cut short and has no sources." }));
+        } else renderFinal(res, rt.question, stack, bubbleHost);
+      }
+      setView("chat");
+      toBottom();
+    } catch (e) {
+      sideBody.append(h("div", { class: "wm-note", role: "alert", text: "The conversation could not be opened." }));
+    }
+  }
+
   // -------------------------------------------------------------------- composer
   const syncSend = () => {
-    sendBtn.disabled = busy || !input.value.trim();
+    sendBtn.disabled = !busy && !input.value.trim();
   };
+  /** While an answer is being generated the send button becomes Stop. */
+  function setBusy(on) {
+    busy = on;
+    sendBtn.replaceChildren(icon(on ? "stop" : "send", 16));
+    sendBtn.type = on ? "button" : "submit";
+    sendBtn.classList.toggle("wm-stop", on);
+    sendBtn.setAttribute("aria-label", on ? "Stop generating" : "Send");
+    sendBtn.title = on ? "Stop (Esc)" : "";
+    syncSend();
+  }
+  sendBtn.addEventListener("click", () => {
+    if (busy && inflight) inflight.abort();
+  });
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 120) + "px";
     syncSend();
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Escape" && busy && inflight) {
+      e.preventDefault();
+      e.stopPropagation(); // stop the answer; do not also close the panel
+      inflight.abort();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send(input.value);
     }

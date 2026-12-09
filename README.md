@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](pyproject.toml)
-[![Status](https://img.shields.io/badge/status-alpha%200.1.0-orange.svg)](docs/status.md)
+[![Status](https://img.shields.io/badge/status-beta%200.2.0-yellow.svg)](docs/status.md)
 [![Self-hosted](https://img.shields.io/badge/deployment-self--hosted-4353d6.svg)](docs/deployment.md)
 
 <table>
@@ -24,8 +24,11 @@
 
 </div>
 
-> **Status: alpha (0.1.0).** The core is implemented and tested, but WebMind is not yet published to PyPI or npm and has
-> not had a production hardening pass. Read [What works and what doesn't](#maturity-and-limitations) before relying on it.
+> **Status: beta (0.2.0).** The core, integrations, onboarding, operations and the assistant interface are implemented and
+> tested, including in a real browser and under a concurrent multi-tenant workload. WebMind is
+> not yet published to PyPI or npm,
+> and the Docker image has not been run by the maintainer. Read
+> [What works and what doesn't](#maturity-and-limitations) before relying on it. See the [changelog](CHANGELOG.md).
 
 ## What is WebMind?
 
@@ -74,6 +77,8 @@ WebMind enforces authorization before any data reaches a model.**
 - **Auditable.** Every allow or deny for a tool call is logged with the user, reason, row count and the SQL that ran.
 
 Details: [ARCHITECTURE.md](ARCHITECTURE.md), [docs/security/README.md](docs/security/README.md).
+
+> **New here?** [docs/quickstart.md](docs/quickstart.md) is the shortest path from install to a cited answer (about ten minutes, no Docker).
 
 ## Quick start: integrate WebMind into your product
 
@@ -346,7 +351,7 @@ All widget attributes and React props: [docs/frontend.md](docs/frontend.md).
 | Raw records / exports | never, unless you grant `records:read` / `export` | per role |
 
 The [Lumen Valley demo](examples/basic-website/DEMO.md) shows both on one site, with five demo accounts and a sign-in
-page. [`docs/ANALYTICS_AUTH_INTEGRATION_REPORT.md`](docs/ANALYTICS_AUTH_INTEGRATION_REPORT.md) documents the permission model and
+page. [`docs/audit/ANALYTICS_AUTH_INTEGRATION_REPORT.md`](docs/audit/ANALYTICS_AUTH_INTEGRATION_REPORT.md) documents the permission model and
 the 32 live authorization checks that back it.
 
 ## Supported integrations
@@ -378,20 +383,27 @@ Drop `--llm none` to use a local Ollama model. Full walkthrough: [examples/basic
 
 ## Maturity and limitations
 
-Alpha. Implemented and covered by **156 Python tests and 35 JavaScript tests**, plus black-box authorization checks and
-real-browser verification of the widget in headless Chrome. Be aware of:
+Beta. About **890 Python tests and 60 JavaScript tests**, black-box authorization checks, a real-browser journey of the
+widget (headless Chrome against a live server), and a concurrent multi-tenant workload with zero cross-tenant leaks on
+SQLite and PostgreSQL ([docs/performance.md](docs/performance.md)). Be aware of:
 
 - **Not published** to PyPI or npm; no stable API guarantee before 1.0.
-- **Not production-hardened**: no load testing, in-process rate limiting, no PostgreSQL row-level security, no
-  OpenTelemetry (the setting exists but does nothing). Syncs and the scheduler are coordinated across processes
-  through database leases; other state (rate limits, caches) is still per process.
+- **Verified on Windows and in CI only.** The maintainer's machine is Windows; Linux behavior is covered by CI, not by
+  hand. The **Docker image and Compose file have not been run by the maintainer**; CI builds them. Performance numbers
+  are from one Windows machine and one process.
+- **Authorization cost grows with the size of a tenant's content** (every request evaluates every active document of
+  the caller's tenant, with no cross-request cache so changes apply immediately). Measured at 300 documents per
+  tenant; see the sizing notes in [docs/performance.md](docs/performance.md).
+- **Operations basics are built in** (`webmind status`, Prometheus metrics, `backup`/`restore`, audit) but there is
+  no tracing, no built-in alerting, no hot reload of configuration, and rate limits and caches are per process.
+  Syncs and the scheduler are coordinated across processes through database leases.
 - **Live-service coverage is partial**: Ollama and the OpenAI/Anthropic adapters are tested against mocks, with Ollama also
-  exercised in the demo. The Docker image and Compose file are written but were not built in the author's environment (CI builds them).
+  exercised in the demo. Token-by-token streaming from a live model was not verified (a scripted slow model was).
 - **Public analytics is data disclosure.** Aggregates you publish are visible to everyone; there is no minimum group size yet.
 - Without an LLM the rule-based planner understands common English phrasing only. A 3B local model can word answers
   awkwardly; numbers, charts and rankings are computed deterministically.
-- The React components are server-rendered in tests and inspected in Chrome, but not hydrated in an automated browser test.
-  Firefox and Safari are untested.
+- The widget is tested in Chrome only; Firefox and Safari are untested. The React components are server-rendered in tests,
+  not hydrated in a browser test.
 
 The honest, itemized list is in [docs/status.md](docs/status.md).
 
@@ -404,7 +416,10 @@ The honest, itemized list is in [docs/status.md](docs/status.md).
 | [docs/frontend.md](docs/frontend.md) | The assistant interface: widget, React SDK, theming, exports |
 | [docs/api.md](docs/api.md) | REST API |
 | [docs/security/README.md](docs/security/README.md) | Security model and known limits |
-| [docs/deployment.md](docs/deployment.md) | Native, Docker, operations |
+| [docs/quickstart.md](docs/quickstart.md) | From zero to a working assistant in minutes |
+| [docs/deployment.md](docs/deployment.md) | Native, Docker, operations, monitoring, backup and restore, upgrades |
+| [docs/performance.md](docs/performance.md) | Measured isolation, latency and sizing, and what was not measured |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
 | [docs/connectors/README.md](docs/connectors/README.md) | Writing a source connector |
 | [docs/evaluation.md](docs/evaluation.md) | Retrieval and security evaluation |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, data flow, design decisions |
@@ -417,6 +432,8 @@ pip install -e ".[dev,langgraph,anthropic]"
 pytest                                   # `pytest -m security` is the release-blocking gate
 ruff check src tests && ruff format --check src tests
 cd sdk/react && npm ci && npm run build && npm test
+pytest tests/browser -s                  # real-browser journey (needs Node 22 and Chrome; skips without them)
+python -m tests.load.workload            # concurrent multi-tenant isolation and latency check
 ```
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately via

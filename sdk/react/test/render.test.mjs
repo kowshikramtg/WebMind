@@ -97,3 +97,74 @@ test("theme and accent are applied; the floating variant renders a launcher", ()
   assert.match(floating, /class="wm wm-float"[^>]*data-side="left"/);
   assert.match(floating, /class="wm-launcher"/);
 });
+
+// ---- V3.3: stop, interruption, history, search ----------------------------------------------------
+
+import { HistoryPanel, SearchPanel, WebMindSearch } from "../dist/index.js";
+
+test("while an answer is being generated the send button is a labelled Stop button", () => {
+  const html = render([{ id: "p", question: "q", partial: "Hel", pending: true }]);
+  assert.match(html, /aria-label="Stop generating"/);
+  assert.doesNotMatch(html, /aria-label="Send"/);
+  const idle = render([]);
+  assert.match(idle, /aria-label="Send"/);
+  assert.doesNotMatch(idle, /Stop generating/);
+});
+
+test("a stopped turn keeps the written text, says it was stopped, and offers to ask again", () => {
+  const html = render([{ id: "s", question: "q", partial: "Half an ans", stopped: true, pending: false }]);
+  assert.match(html, /wm-partial[\s\S]*Half an ans/);
+  assert.match(html, /Stopped\./);
+  assert.match(html, /Ask again/);
+  assert.doesNotMatch(html, /wm-error/);
+});
+
+test("an interrupted turn shows the partial text but says it is incomplete and has no sources", () => {
+  const html = render([{ id: "i", question: "q", partial: "Staff accrue", error: "The response was interrupted before it finished.", interrupted: true, pending: false }]);
+  assert.match(html, /Staff accrue/);
+  assert.match(html, /incomplete and has no sources/);
+  assert.match(html, /Try again/);
+  assert.doesNotMatch(html, /wm-source/); // no citation UI for an unfinished answer
+});
+
+test("a restored answer that was cut short or withheld is marked and has no actions or sources", () => {
+  const base = response({ citations: [], chart: null, table: null });
+  const cut = render([{ ...turn({ ...base, answer: "Partial text" }), interrupted: true }]);
+  assert.match(cut, /cut short and has no sources/);
+  assert.doesNotMatch(cut, /wm-act/);
+  const hidden = render([{ ...turn({ ...base, answer: "This answer used a source you can no longer access, so it is not shown." }), withheld: true }]);
+  assert.match(hidden, /wm-withheld/);
+  assert.doesNotMatch(hidden, /wm-act|wm-sources-toggle/);
+});
+
+test("the header offers Search; history is not offered until the visitor is known to be signed in", () => {
+  const html = render([]);
+  assert.match(html, /aria-label="Search"/);
+  assert.doesNotMatch(html, /Conversation history/);
+  assert.doesNotMatch(render([], { search: false }), /aria-label="Search"/);
+});
+
+const history = (items) => (children) => renderToStaticMarkup(h(WebMindProvider, { endpoint: "/x", initialHistory: items }, children));
+
+test("history lists conversations with accessible open and delete controls", () => {
+  const html = history([{ id: "c1", title: "What is the leave policy?", updated_at: "2026-12-09T10:00:00Z", messages: 4 }])(h(HistoryPanel, { onOpen() {} }));
+  assert.match(html, /aria-label="Saved conversations"/);
+  assert.match(html, /What is the leave policy\?/);
+  assert.match(html, /2 questions/);
+  assert.match(html, /aria-label="Delete conversation: What is the leave policy\?"/);
+});
+
+test("history has a useful empty state, and escapes titles", () => {
+  assert.match(history([])(h(HistoryPanel, { onOpen() {} })), /No saved conversations yet/);
+  const html = history([{ id: "c", title: '<img src=x onerror="alert(1)">', messages: 2 }])(h(HistoryPanel, { onOpen() {} }));
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("standalone search renders a labelled search form with an idle hint and no results markup", () => {
+  const html = renderToStaticMarkup(h(WebMindProvider, { endpoint: "/x" }, h(WebMindSearch, {})));
+  assert.match(html, /role="search"/);
+  assert.match(html, /aria-label="Search"/);
+  assert.match(html, /Results only include content you are allowed to see/);
+  assert.match(html, /aria-live="polite"/);
+  assert.doesNotMatch(html, /wm-results/);
+});

@@ -1,6 +1,6 @@
 {
   "name": "@webmind/react",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "React components and a framework-agnostic client for a self-hosted WebMind server.",
   "license": "Apache-2.0",
   "type": "module",
@@ -28,7 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/client.test.mjs test/chart.test.mjs test/richtext.test.mjs test/exports.test.mjs test/render.test.mjs test/placement.test.mjs test/widget.test.mjs"
+    "test": "node --test test/client.test.mjs test/chart.test.mjs test/richtext.test.mjs test/exports.test.mjs test/render.test.mjs test/placement.test.mjs test/widget.test.mjs test/stream.test.mjs test/history.test.mjs"
   },
   "peerDependencies": {
     "react": ">=18"

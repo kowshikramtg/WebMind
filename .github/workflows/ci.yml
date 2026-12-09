@@ -117,6 +117,40 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/pg.log"
 
+  # The shipped widget in a real browser against a live server (streaming, citations, search, history, Stop,
+  # anonymous and demoted users). Strict: a missing browser or Node fails the job instead of skipping.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e ".[dev]"
+      - name: Real-browser journey
+        run: pytest tests/browser -q -s
+        env:
+          WEBMIND_REQUIRE_BROWSER: "1"
+          CHROME_PATH: /usr/bin/google-chrome
+
+  # Concurrent multi-tenant workload: fails on any cross-tenant or unauthorized content in any response, and proves
+  # the check can fail (--selftest must report leaks). Short: a regression check, not a benchmark.
+  load-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Isolation under concurrent load
+        run: python -m tests.load.workload --tenants 3 --docs 15 --users 16 --seconds 15
+      - name: The leak check can fail
+        run: "! python -m tests.load.workload --tenants 2 --docs 5 --users 6 --seconds 6 --selftest"
+
   react-sdk:
     runs-on: ubuntu-latest
     defaults:

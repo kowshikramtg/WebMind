@@ -44,7 +44,7 @@ def test_cli_index_and_ask(tmp_path, capsys):
     cfg = str(tmp_path / "webmind.yaml")
     assert main(["index", "--config", cfg]) == 0
     assert "new=1" in capsys.readouterr().out
-    assert main(["ask", "When are you open?", "--config", cfg]) == 0
+    assert main(["ask", "When are you open?", "--user", "alice", "--role", "member", "--config", cfg]) == 0
     assert "9 to 5" in capsys.readouterr().out
     assert main(["connectors", "list", "--config", cfg]) == 0
 

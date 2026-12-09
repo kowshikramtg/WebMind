@@ -347,6 +347,30 @@
   .wm-input { font-size: 16px; } /* prevents iOS Safari zoom on focus */
 }
 
+/* history, search, stop and interruption states */
+.wm [hidden] { display: none !important; }
+.wm-icon-btn.wm-active { background: var(--wm-accent-tint); color: var(--wm-accent); }
+.wm-send.wm-stop { background: var(--wm-text); color: var(--wm-solid); }
+.wm-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.wm-panel-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--wm-text); }
+.wm-hint { margin: 0; font-size: 12.5px; color: var(--wm-text-2); line-height: 1.5; }
+.wm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wm-list-item { display: flex; align-items: center; gap: 4px; border-radius: 12px; background: var(--wm-surface); }
+.wm-list-item.wm-current { box-shadow: inset 0 0 0 1.5px var(--wm-accent); }
+.wm-list-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 10px 12px; cursor: pointer; border-radius: 12px; }
+.wm-list-title { font-size: 13.5px; font-weight: 600; color: var(--wm-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-list-meta { font-size: 11.5px; color: var(--wm-text-3); }
+.wm-confirm { display: inline-flex; gap: 6px; padding-right: 8px; }
+.wm-btn-sm.wm-danger { color: var(--wm-danger); }
+.wm-search-form { display: flex; gap: 8px; align-items: center; }
+.wm-search-input { flex: 1; min-width: 0; border: 0; border-radius: 14px; background: var(--wm-surface); color: var(--wm-text); font: inherit; font-size: 14px; padding: 10px 12px; }
+.wm-result { padding: 10px 12px; border-radius: 12px; background: var(--wm-surface); display: flex; flex-direction: column; gap: 6px; }
+.wm-result-title { font-size: 13.5px; font-weight: 600; color: var(--wm-text); }
+.wm-result .wm-quote { margin: 0; background: var(--wm-solid); }
+.wm-partial { opacity: 0.85; }
+.wm-withheld { font-style: italic; color: var(--wm-text-2); }
+@media (max-width: 520px) { .wm-search-input { font-size: 16px; } }
+
 @keyframes wm-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes wm-pop { from { opacity: 0; transform: scale(0.94) translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes wm-sheet { from { opacity: 0.4; transform: translateY(40px); } to { opacity: 1; transform: none; } }

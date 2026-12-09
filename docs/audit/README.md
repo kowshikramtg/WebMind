@@ -1,5 +1,9 @@
 # WebMind Engineering & Product Audit
 
+> **Historical snapshot.** This audit describes the repository as of 2026-12-02 (version 0.1.0). Many of its
+> findings have since been addressed; it is kept as a record, not as the current state. For what exists today see
+> [../status.md](../status.md), [../performance.md](../performance.md) and the [changelog](../../CHANGELOG.md).
+
 Audit date: 2026-12-02 · Commit `ec1e3f3` · Scope: whole repository, CI history, packaging, registries.
 This was an audit only: no code, dependencies or Git history were changed by it.
 

@@ -1,5 +1,7 @@
 # Analytics and authentication integration report
 
+> Historical report (WebMind 0.1.0, 2026-11-20); see [../status.md](../status.md) for the current state.
+
 Scope: public analytics without login, plus authenticated personas, in the Lumen Valley demo
 (WebMind 0.1.0). Verified 2026-11-20 against a running server, real signed tokens, the Ollama model
 `llama3.2:latest`, and a real headless Chrome.

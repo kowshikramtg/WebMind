@@ -55,6 +55,12 @@ export function App() {
 - **Charts**: interactive SVG (bar, line, area, pie/donut, scatter, histogram) with hover/keyboard tooltips.
 - **Tables**: compact, sticky header, numeric alignment, "Show all N rows", applied access limits shown underneath.
 - **Exports** (below), copy, and a download card for server-generated files.
+- **Stop** (button or Esc) cancels an answer; what was written stays, marked *Stopped*. A dropped connection keeps
+  the partial text but says it is incomplete and has **no sources**: an unfinished answer is never shown as cited.
+- **History** (signed-in users only): reopen or delete earlier conversations. Answers whose sources the user can no
+  longer read are withheld by the server. Anonymous visitors see no history button.
+- **Search** (`search={false}` hides it): passages and a link to the source for each hit, with "Ask about this".
+  Standalone: `<WebMindSearch />`.
 - Light/dark, responsive (bottom sheet on phones), keyboard accessible, `prefers-reduced-motion` respected.
 
 ## Exports
@@ -78,7 +84,8 @@ dependency-free.
 import { useWebMind, ChartView, ExportMenu, Sources, Rich, tableToXlsx, toCsv, computeChartLayout } from "@webmind/react";
 
 function MyAssistant() {
-  const { turns, ask, pending } = useWebMind();   // turns[i].response: answer, citations, table, chart, export …
+  const { turns, ask, stop, pending, history, openConversation, deleteConversation } = useWebMind();
+  // turns[i].response: answer, citations, table, chart, export …; turns[i].stopped / .interrupted / .withheld
 }
 ```
 
@@ -90,10 +97,15 @@ Pure helpers without React (`parseRichText`, `computeChartLayout`, `toCsv`, `tab
 
 ```ts
 import { WebMindClient } from "@webmind/react/client";
+import { consumeTurn } from "@webmind/react";
 
 const wm = new WebMindClient({ endpoint: "https://assistant.example.org", getAccessToken });
 const res = await wm.chat("Where can I find the eligibility requirements?");
-for await (const ev of wm.stream("Summarize the admissions page")) { /* plan | token | final */ }
+const ctl = new AbortController();                       // call ctl.abort() to stop
+const outcome = await consumeTurn(wm.stream("Summarize the admissions page", null, ctl.signal), { onPartial }, ctl.signal);
+// outcome.kind: "done" (complete, cited) | "stopped" | "failed" (outcome.interrupted: ended early; partial text only)
+await wm.conversations();  await wm.conversation(id);  await wm.deleteConversation(id);   // signed-in users
+const hits = await wm.search("leave policy");           // authorized passages with links
 ```
 
 ## Theming

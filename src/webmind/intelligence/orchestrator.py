@@ -4,13 +4,15 @@ The orchestrator is framework-independent (``Orchestrator`` interface). ``Native
 is the built-in engine; ``webmind.intelligence.langgraph_engine`` wraps the same steps
 in a LangGraph graph when ``orchestration.engine: langgraph`` is configured.
 
-Conversation memory deliberately stores only *questions* and the last structured query
-spec — never previous answers — so revoked permissions cannot leak through history, and
-every follow-up is re-authorized with the principal's *current* permissions.
+What the planner and the model remember of a conversation is only the user's *questions* and the last
+structured query spec — never previous answers — and every follow-up is re-authorized with the principal's
+*current* permissions. Answers are stored for the history view, together with their citations; they are
+re-authorized whenever they are read (``webmind.intelligence.history``), never trusted from storage.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -25,6 +27,7 @@ from sqlalchemy import select
 from webmind.core.errors import AuthorizationError, ProviderError
 from webmind.core.types import ChatResponse, Citation, Principal, RetrievedChunk, ToolTrace
 from webmind.intelligence import rag
+from webmind.intelligence.history import ConversationHistory
 from webmind.intelligence.planner import LLMPlanner, Plan, RuleBasedPlanner
 from webmind.intelligence.tools import ToolContext, ToolExecution, ToolOutput
 from webmind.providers.base import ChatMessage
@@ -87,6 +90,7 @@ class Orchestrator(ABC):
 class NativeOrchestrator(Orchestrator):
     def __init__(self, runtime: WebMindRuntime) -> None:
         self.rt = runtime
+        self.history = ConversationHistory(runtime)
         self.rules = RuleBasedPlanner(column_ok=runtime.datasets.column_allowed)
         llm = runtime.llm
         self.llm_planner = (
@@ -298,6 +302,23 @@ class NativeOrchestrator(Orchestrator):
             text, cites = rag.extractive_answer(turn.question, chunks)
             return text, cites, False
 
+    def _message_meta(self, turn: TurnState, out: ToolOutput, citations: list[Citation]) -> dict[str, Any]:
+        """What the history view needs to re-authorize this answer when it is read (see history.py)."""
+        from webmind.intelligence.history import context_fingerprint
+
+        datasets = {x for x in (out.table.dataset if out.table else None,) if x}
+        if out.chart and isinstance(out.chart.source, dict) and out.chart.source.get("dataset"):
+            datasets.add(str(out.chart.source["dataset"]))
+        meta: dict[str, Any] = {
+            "citations": [c.model_dump(mode="json") for c in citations],
+            "navigation": [n.model_dump(mode="json") for n in out.navigation],
+            "sources": sorted({c.resource_id for c in out.chunks}),
+        }
+        if datasets or out.statistics or out.export:
+            meta["datasets"] = sorted(datasets)
+            meta["context"] = context_fingerprint(turn.principal)
+        return meta
+
     def finish(
         self,
         turn: TurnState,
@@ -329,6 +350,7 @@ class NativeOrchestrator(Orchestrator):
                     role="assistant",
                     content=answer[:20000],
                     intent=turn.plan.intent,
+                    meta=self._message_meta(turn, out, citations),
                 )
             )
             s.add(
@@ -392,6 +414,19 @@ class NativeOrchestrator(Orchestrator):
                 yield {"type": "token", "text": piece}
             text, cites = rag.finalize("".join(parts), turn.question, out.chunks)
             resp = self.finish(turn, text, out, cites, traces, True, True)
+        except (asyncio.CancelledError, GeneratorExit):
+            # The client stopped or disconnected: keep the question and what was generated (marked interrupted).
+            try:
+                self.history.record_interrupted(
+                    turn.principal,
+                    turn.conversation_id,
+                    turn.question,
+                    "".join(parts),
+                    [c.resource_id for c in out.chunks],
+                )
+            except Exception:  # never let bookkeeping mask the cancellation
+                log.exception("could not record an interrupted answer")
+            raise
         except ProviderError as exc:
             log.warning("LLM stream failed: %s", exc)
             turn.warnings.append("llm_unavailable")

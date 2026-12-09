@@ -99,5 +99,45 @@ export type StreamEvent =
   | { type: "final"; response: ChatResponse }
   | { type: "error"; detail: string };
 
+/** One search hit: an authorized passage with its source. */
+export interface SearchResult {
+  chunk_id: string;
+  resource_id: string;
+  text: string;
+  title?: string | null;
+  heading?: string | null;
+  url?: string | null;
+  anchor_url?: string | null;
+  score: number;
+  freshness: Freshness;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updated_at?: string | null;
+  messages: number;
+}
+
+export interface ConversationMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  intent?: string | null;
+  created_at?: string | null;
+  citations: Citation[];
+  navigation: NavigationLink[];
+  /** The answer was cut short (Stop pressed or connection lost); it has no citations. */
+  interrupted: boolean;
+  /** The answer used a source the user can no longer read, so its text and citations are not returned. */
+  withheld: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  updated_at?: string | null;
+  messages: ConversationMessage[];
+}
+
 /** Returns a short-lived WebMind user token from YOUR backend, or null for anonymous use. */
 export type TokenProvider = () => Promise<string | null | undefined> | string | null | undefined;

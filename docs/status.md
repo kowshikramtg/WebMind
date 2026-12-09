@@ -1,4 +1,4 @@
-# Implementation status (0.1.0)
+# Implementation status (0.2.0)
 
 An honest map from the specification to what exists and what has been verified.
 "Tested" means an automated test in this repository passes. "Untested here" means the
@@ -17,7 +17,7 @@ code exists but was not exercised in the author's environment.
 | HTML/Markdown/PDF/text parsing; DOCX | HTML/MD/PDF/text tested; **DOCX untested** |
 | Sync: new/changed/deleted/unchanged, versioning, retention, CAS, embedding cache | Done, tested on SQLite |
 | Hybrid retrieval (vector + FTS5/BM25, RRF), citations, navigation deep links | Done, tested (SQLite) |
-| PostgreSQL FTS + pgvector | Done; test exists, runs in CI. **Not run locally**. |
+| PostgreSQL FTS + pgvector | Done; tested on PostgreSQL 16 (Windows, local) and in CI (Linux service container, Windows) |
 | RBAC, ABAC, resource ACLs, tenant isolation, row filters, date windows | Done, tested |
 | Public aggregate analytics; field-level (column) access; row/date policies scoped to protected fields | Done; 14 security tests plus a live 32-case HTTP matrix (`examples/basic-website/verify_access_matrix.py`) |
 | Read-only enforcement, audit log | Done, tested |
@@ -25,10 +25,16 @@ code exists but was not exercised in the author's environment.
 | Analytics, comparison, correlation, charts, histograms | Done, tested on SQLite; quarter bucketing on PostgreSQL in the CI test; **MySQL untested** |
 | Exports CSV/JSON/XLSX/PDF, expiring owner-only downloads | Done, tested |
 | REST API, SSE streaming, webhooks, admin API, rate limiting | Done, tested |
-| Widget and `@webmind/react` interface (iOS-style redesign, streaming, citations with previews, interactive charts, tables, exports) | Done. Widget **verified in headless Chrome** (desktop, dark, mobile; real exports checked byte-for-byte: PNG, SVG, CSV, XLSX via openpyxl, Markdown, server Excel); React components server-rendered in tests and inspected in Chrome, **not hydrated/interacted with in a browser**. Firefox/Safari untested; PDF export opens the print dialog (not automated) |
+| Widget and `@webmind/react` interface (iOS-style redesign, streaming, citations with previews, interactive charts, tables, exports) | Done. Widget **verified in headless Chrome** (desktop, dark, mobile; real exports checked byte-for-byte: PNG, SVG, CSV, XLSX via openpyxl, Markdown, server Excel); The shipped widget is also driven through a full user journey in headless Chrome against a live server by `tests/browser` (streaming, Stop, citations, search, history, restore, delete, an anonymous visitor, another user, a user who lost access); `@webmind/react` components are server-rendered in tests, **not hydrated in a browser**. Firefox/Safari untested; PDF export opens the print dialog (not automated) |
+| Adoption: `webmind init` wizard, `doctor`, secure defaults, Connection Hub (`webmind connectors sync/diagnose/update`, admin connector endpoints) | Done; tested from clean environments and on SQLite and PostgreSQL (`tests/unit/test_onboarding.py`, `tests/integration/test_connection_hub.py`) |
+| Conversation history, streaming with Stop, search and citations in the widget and React SDK (`/v1/conversations*`) | Done; owner-only, stored sources re-authorized at read (an answer is withheld if any source it used is no longer readable), tested on SQLite and PostgreSQL and in a real browser. Not verified with a live LLM streaming token by token |
+| Operations: `webmind status` / `GET /v1/admin/status` (health, schema, index, sources, latency, access decisions, what to fix), `GET /v1/admin/metrics` (Prometheus text), `webmind audit` | Done; tested (`tests/integration/test_operations.py`). No tracing; no alerting built in (alert rules are suggested in deployment.md) |
+| Access overview: `webmind access`, `GET /v1/admin/access`, `POST /v1/admin/access/explain` (roles, capabilities, identity providers without keys, what each role can read; the live engine's own answers) | Done; tested (`tests/integration/test_access_overview.py`). Read-only: policy is still changed in configuration files. No tenant-scoped admin identity |
+| Backup and restore: `webmind backup`, `webmind restore [--verify-only] [--force]` | Done; SQLite round trip, corruption detection, backup during writes, and the PostgreSQL `pg_dump` path tested (PostgreSQL restore is a printed `pg_restore` command, not automated) (`tests/integration/test_backup.py`). Configuration and secrets are not included |
+| Concurrent multi-tenant isolation and performance validation (`tests/load/workload.py`) | 900 documents, 3 tenants, 32 users: zero leaks on SQLite and PostgreSQL; numbers and limits in [performance.md](performance.md). Not measured: Linux, several processes, more than 900 documents |
 | `webmind-client` (Python) | Done; tested |
 | CLI (init/serve/doctor/index/sync/connectors/token/ask/eval) | Done, tested |
-| Docker image / Compose | Written, **not built here** (no Docker available); CI builds the image |
+| Docker image / Compose | Written, **not built or run by the maintainer** (no Docker available locally); CI builds the image and CI's result is the only evidence |
 | Sync coordination: database leases, heartbeat, stuck-job recovery, scheduler leader election | Done; tested on SQLite with threads and separate processes (`tests/integration/test_sync_leases.py`). PostgreSQL variants of the same tests run in CI only |
 | Telemetry (OpenTelemetry), Celery/Redis jobs, S3 storage, OpenSearch, Debezium CDC | **Not implemented**: syncs run inside WebMind processes (scheduler, webhooks, CLI), coordinated by database leases. The config reserves the telemetry section but it does nothing. |
 | Tenant identity providers (G1): per-tenant JWKS providers, issuer/audience → tenant binding, algorithm allowlists, bounded key cache with rotation, claim mapping, `webmind auth validate/verify`, doctor checks | Done; tested with real keys on SQLite and PostgreSQL (`tests/security/test_identity_federation.py`); shared-key path unchanged |
@@ -38,7 +44,7 @@ code exists but was not exercised in the author's environment.
 | Configuration contract keys `version: 1` / `policy_model: 1` (absent = 1; unsupported or malformed values rejected; policy model 2 not implemented) | Done; tested on every loading path (`tests/unit/test_config_versioning.py`) |
 | `webmind policy explain` (current policy model; documents and dataset fields) | Done; tested against the live API for every persona and target of the demo access matrix (`tests/security/test_policy_explain.py`) |
 | Schema migrations (Alembic, `webmind migrate`, 0.1 adoption) | Done; tested on SQLite with a real 0.1 database (`tests/integration/test_migrations.py`); PostgreSQL migration tests run in CI only |
-| PostgreSQL RLS, load testing, groundedness eval | **Not implemented** |
+| PostgreSQL RLS, groundedness eval | **Not implemented**. (A concurrency/isolation workload exists; see above) |
 | Natural-language understanding without an LLM | Rule-based: covers common phrasing in English (dates, grouping, metrics, follow-ups); unusual phrasing needs an LLM planner |
 
 Retrieval quality with the built-in hashing embedder is lexical; see

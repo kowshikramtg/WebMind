@@ -30,6 +30,7 @@ from webmind.core.errors import (
 )
 from webmind.core.types import ChatResponse, ExportRef, Principal, RetrievedChunk, TableResult
 from webmind.intelligence.analytics import AggregateQuery, RecordQuery
+from webmind.intelligence.history import HistoryUnavailable
 from webmind.runtime import WebMindRuntime
 from webmind.storage.leases import SCHEDULER_LEASE, Lease
 from webmind.storage.models import AuditEvent, Connector
@@ -205,15 +206,24 @@ def create_app(
         limiter.check(f"{p.tenant_id}:{key}")
         return p
 
-    def admin(x_webmind_admin_key: Annotated[str | None, Header()] = None) -> None:
+    def _check_admin(key: str | None) -> None:
         expected = cfg.server.admin_api_key
         if expected is None:
             raise HTTPException(status_code=403, detail="admin API disabled (server.admin_api_key not set)")
-        if not x_webmind_admin_key or not hmac.compare_digest(
-            x_webmind_admin_key.encode(), expected.get_secret_value().encode()
-        ):
+        if not key or not hmac.compare_digest(key.encode(), expected.get_secret_value().encode()):
             rt.audit.record(None, "admin_auth", decision="deny", reason="bad admin key", tenant_id="system")
             raise HTTPException(status_code=401, detail="invalid admin key")
+
+    def admin(x_webmind_admin_key: Annotated[str | None, Header()] = None) -> None:
+        _check_admin(x_webmind_admin_key)
+
+    def admin_or_bearer(
+        x_webmind_admin_key: Annotated[str | None, Header()] = None,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> None:
+        """For monitoring systems that can only send a bearer token (Prometheus ``authorization``)."""
+        bearer = authorization[7:] if authorization and authorization[:7].lower() == "bearer " else None
+        _check_admin(x_webmind_admin_key or bearer)
 
     P = Annotated[Principal, Depends(principal)]
 
@@ -281,6 +291,33 @@ def create_app(
                 yield b'event: error\ndata: {"type": "error", "detail": "internal error"}\n\n'
 
         return StreamingResponse(events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    # -- conversation history (own conversations only; see intelligence/history.py) ------------------
+    def history_call(p: Principal, fn: Any, *args: Any) -> Any:
+        rt.policy.require_capability(p, "chat")
+        try:
+            return fn(p, *args)
+        except HistoryUnavailable as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.get("/v1/conversations", tags=["assistant"])
+    async def conversations_list(p: P, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        items = await asyncio.to_thread(history_call, p, rt.orchestrator.history.list, limit, offset)
+        return {"items": items}
+
+    @app.get("/v1/conversations/{conversation_id}", tags=["assistant"])
+    async def conversation_get(conversation_id: str, p: P) -> dict[str, Any]:
+        found = await asyncio.to_thread(history_call, p, rt.orchestrator.history.get, conversation_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
+        return found
+
+    @app.delete("/v1/conversations/{conversation_id}", status_code=204, tags=["assistant"])
+    async def conversation_delete(conversation_id: str, p: P) -> Response:
+        if not await asyncio.to_thread(history_call, p, rt.orchestrator.history.delete, conversation_id):
+            raise HTTPException(status_code=404, detail="conversation not found")
+        rt.audit.record(p, "conversation:delete", decision="allow", target=conversation_id)
+        return Response(status_code=204)
 
     # -- retrieval & analytics --------------------------------------------------------
     @app.post("/v1/search", response_model=SearchResponse, tags=["retrieval"])
@@ -464,6 +501,133 @@ def create_app(
     @app.get("/v1/admin/sync/status", tags=["admin"], dependencies=[Depends(admin)])
     async def admin_sync_status(tenant: str | None = None) -> dict[str, Any]:
         return await asyncio.to_thread(rt.sync_status, tenant or cfg.app.default_tenant)
+
+    @app.get("/v1/admin/status", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_status(window_hours: int = 24) -> dict[str, Any]:
+        """One view of health: database and schema, index, models, every source, recent latency and access decisions,
+        and ``attention`` (what to fix, most severe first). The same data as ``webmind status``."""
+        from webmind import operations
+
+        return await asyncio.to_thread(operations.overview, rt, window_hours=max(1, min(window_hours, 168)))
+
+    @app.get("/v1/admin/metrics", tags=["admin"], dependencies=[Depends(admin_or_bearer)], response_class=Response)
+    async def admin_metrics() -> Response:
+        """Prometheus text format. Authenticate with ``X-WebMind-Admin-Key`` or ``Authorization: Bearer <admin key>``."""
+        from webmind import operations
+
+        body = await asyncio.to_thread(operations.prometheus, rt)
+        return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @app.get("/v1/admin/access", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_access(tenant: str | None = None) -> dict[str, Any]:
+        """Who can reach what, per tenant: roles and capabilities, identity providers (no keys), and for each role
+        what a user with only that role can read. Computed by the live authorization engine."""
+        from webmind import access
+
+        if tenant is not None and tenant not in cfg.known_tenants():
+            raise HTTPException(status_code=404, detail="unknown tenant")
+        return await asyncio.to_thread(access.overview, rt, tenant)
+
+    class _ExplainRequest(BaseModel):
+        tenant: str | None = None
+        user: str | None = None
+        roles: list[str] = Field(default_factory=list, max_length=50)
+        attributes: dict[str, Any] = Field(default_factory=dict)
+        anonymous: bool = False
+        resource: str | None = None
+        source: str | None = None
+        dataset: str | None = None
+        column: str | None = None
+        action: str | None = None
+
+    @app.post("/v1/admin/access/explain", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_access_explain(body: _ExplainRequest) -> dict[str, Any]:
+        """Why a given user is allowed or denied a document or dataset: the live decision with its reasons
+        (the same as ``webmind policy explain``)."""
+        from webmind.core.errors import AuthenticationError, QueryValidationError
+        from webmind.security.explain import explain_dataset, explain_resource, principal_from_args
+
+        if bool(body.resource) == bool(body.dataset):
+            raise HTTPException(status_code=422, detail="give exactly one of resource or dataset")
+        try:
+            p = principal_from_args(
+                rt,
+                anonymous=body.anonymous,
+                tenant=body.tenant,
+                user=body.user,
+                roles=body.roles,
+                attributes=body.attributes,
+            )
+            if body.resource:
+                exp = await asyncio.to_thread(
+                    explain_resource,
+                    rt,
+                    p,
+                    body.resource,
+                    source_id=body.source,
+                    action=body.action or "documents:read",
+                )
+            else:
+                exp = await asyncio.to_thread(
+                    explain_dataset, rt, p, body.dataset, column=body.column, action=body.action or "records:read"
+                )
+        except (AuthenticationError, QueryValidationError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        rt.audit.record(
+            None, "admin_explain", decision="allow", target=body.resource or body.dataset, tenant_id="system"
+        )
+        return exp.to_dict()
+
+    @app.get("/v1/admin/connectors", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_connectors() -> list[dict[str, Any]]:
+        """Configured sources with their health. Credentials are masked (the same view as ``config show``)."""
+        from webmind.core.config_service import ConfigService
+
+        effective = ConfigService.effective(cfg)["sources"]
+        status: dict[tuple[str, str], dict[str, Any]] = {}
+        for tenant in {cfg.tenant_of(s) for s in cfg.sources}:
+            for item in (await asyncio.to_thread(rt.sync_status, tenant))["sources"]:
+                status[(tenant, item["id"])] = item
+        rows = []
+        for src, shown in zip(cfg.sources, effective, strict=True):
+            st = status.get((cfg.tenant_of(src), src.id)) or {}
+            rows.append(
+                {
+                    "id": src.id,
+                    "type": src.type,
+                    "tenant": cfg.tenant_of(src),
+                    "target": shown.get("url") or shown.get("path") or shown.get("connection") or "",
+                    "visibility": src.access.visibility,
+                    "interval_minutes": src.sync.interval_minutes,
+                    "health": st.get("health"),
+                    "running": st.get("running") is not None,
+                    "resources": st.get("resources"),
+                    "last_success_at": st.get("last_success_at"),
+                    "last_job": st.get("last_job")
+                    and {k: st["last_job"].get(k) for k in ("status", "mode", "finished_at", "error")},
+                }
+            )
+        return rows
+
+    @app.post("/v1/admin/connectors/{source_id}/diagnose", tags=["admin"], dependencies=[Depends(admin)])
+    async def admin_connector_diagnose(source_id: str) -> dict[str, Any]:
+        """Run the connector's read-only health check and explain how to fix what failed."""
+        from webmind.cli.connections import summarize
+
+        try:
+            src = cfg.source(source_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown source") from exc
+        rt.audit.record(None, "admin:connector_diagnose", decision="allow", target=source_id, tenant_id="system")
+        try:
+            checks = await asyncio.wait_for(rt.check_source(source_id), timeout=30)
+        except TimeoutError:
+            checks = [{"name": "check", "ok": False, "detail": "timed out after 30 s"}]
+        tenant = cfg.tenant_of(src)
+        st = next(
+            (x for x in (await asyncio.to_thread(rt.sync_status, tenant))["sources"] if x["id"] == source_id), None
+        )
+        return summarize(source_id, checks, st)
 
     @app.post("/v1/webhooks/{source_id}", status_code=202, tags=["sync"])
     async def webhook(

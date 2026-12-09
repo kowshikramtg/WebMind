@@ -311,3 +311,30 @@ Rules:
 - **Tests:** new, changed, deleted and unchanged resources; failures (`error`, exceptions mid-listing); truncated discovery; checkpoints (never advanced by failed syncs); credential masking; tenant isolation. `tests/integration/test_integration_platform.py` shows each against the built-ins and a test plugin.
 
 Not built in (write them with the [SDK](sdk.md)): SaaS-specific and object-store (S3) types. Most REST-based SaaS integrations should need only a `rest` source configuration; anything else is written against this contract, as a built-in or a plugin.
+
+## Connection lifecycle (CLI and admin API)
+
+One source, start to finish. Every configuration change goes through ConfigService (whole-set validation, atomic
+write, previous version kept under `.webmind/history`); credentials are never printed.
+
+```bash
+webmind connectors add --id wiki --type filesystem --path ./wiki --visibility restricted --roles member --sync
+#   adds, runs the health check, and only if it passes synchronizes (use --check to stop after the check)
+webmind connectors diagnose --id wiki     # health check + last sync + concrete fixes; exit 1 if unhealthy
+webmind connectors sync --id wiki         # same engine as `webmind sync` (--full reprocesses everything)
+webmind connectors status                 # health, last job, counts for every source
+webmind connectors update --id wiki --interval 30 --pattern "**/*.docx"
+webmind connectors remove --id wiki --purge
+```
+
+- `update` changes only the settings you name and refuses settings the connector type does not have. Making a source
+  public needs `--confirm-public`. The tenant of an existing source cannot be changed (its index is stored under it):
+  remove and re-add instead.
+- Types with nested settings (REST, database) are added with `--from-file source.yaml`.
+- `diagnose` explains failures: missing folder, permissions, rejected credentials, DNS/TLS/connection problems,
+  robots.txt, missing parser (with the exact `pip install`), rate limits. Unrecognized failures are shown as-is, with
+  no invented advice.
+
+Admin API (header `X-WebMind-Admin-Key`): `GET /v1/admin/connectors` lists sources with health and counts;
+`POST /v1/admin/connectors/{id}/diagnose` runs the health check; `POST /v1/admin/sync` and `GET /v1/admin/sync/status`
+(existing) start and report synchronization.

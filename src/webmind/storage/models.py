@@ -221,6 +221,8 @@ class ConversationMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     intent: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Assistant messages: {"citations": [...], "navigation": [...], "interrupted": bool}. Never trusted on read.
+    meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class AuditEvent(Base):

@@ -40,16 +40,45 @@ built or run on the author's development machine for 0.1.0, which had no Docker.
 
 ## Operations
 
-- **Backups:** back up the metadata database (`pg_dump` / the SQLite file via `sqlite3 .backup`)
-  and the object store directory. The index can always be rebuilt from sources with
-  `webmind index --rebuild`, but conversation history, audit events and retained
-  historical versions cannot.
+- **Backups:** `webmind backup <new-dir>` writes the metadata database and the stored content, then re-verifies it
+  against a checksum manifest. SQLite uses the online backup API (safe while serving); PostgreSQL uses `pg_dump -Fc`
+  (the client tools must be on `PATH`, same major version as the server). `webmind.yaml` and `.env` are **not**
+  included: keep them in your configuration/secret management. A backup contains indexed content and conversation
+  history, so protect it like the database. The index can always be rebuilt from sources with
+  `webmind index --rebuild`; conversation history, audit events and retained historical versions cannot.
+- **Restore, SQLite (automated):** stop WebMind, then `webmind restore <dir> --verify-only` (checks every file; needs
+  no configuration) and `webmind restore <dir>`. It refuses to overwrite existing data unless `--force`, which keeps
+  the old database as `webmind.db.before-restore`.
+- **Restore, PostgreSQL (manual; WebMind does not do it for you):** `webmind restore <dir> --verify-only` works for
+  any backup, but `webmind restore <dir>` on a PostgreSQL backup only verifies it and prints the command. You run
+  `pg_restore --clean --if-exists -d <postgresql:// connection string> <dir>/database.dump` yourself (into an empty or
+  disposable database first), then copy `<dir>/objects/` into the configured `object_store.path`. Replacing a
+  production database is deliberately an operator action.
+- After restoring (either way) run `webmind status`. Rehearse a restore on a scratch copy before you need it.
+- **Health and monitoring:** `webmind status` (exit 0 ok, 1 degraded, 2 failing; `--json`) shows database and schema,
+  index, every source's health and last sync, question latency (p50/p95) and access decisions, and a "needs
+  attention" list with the command that fixes each item. `GET /v1/admin/status` returns the same data and
+  `GET /v1/admin/metrics` exposes it in Prometheus text format. Both need the admin key
+  (`X-WebMind-Admin-Key`, or `Authorization: Bearer <key>` for scrapers). `webmind audit --decision deny` lists
+  recent access decisions. Example scrape config:
+
+  ```yaml
+  scrape_configs:
+    - job_name: webmind
+      metrics_path: /v1/admin/metrics
+      authorization: {type: Bearer, credentials_file: /etc/prometheus/webmind-admin-key}
+      static_configs: [{targets: ["webmind:8080"]}]
+  ```
+
+  Useful alerts: `webmind_status > 0` for 10 m, `webmind_source_health >= 2`, `time() -
+  webmind_source_last_success_timestamp_seconds > 86400`, `webmind_question_latency_ms{quantile="0.95"} > 5000`.
 - **Upgrades:** pin versions, read the changelog, then use the procedure below.
 - **Several processes or servers:** syncs are coordinated through the database (see *Sync coordination*
   below), so `scheduler: true` is safe on every replica. Rate limiting is still in-process: apply rate
   limits at your proxy.
 - **Observability:** logs go to stdout (`webmind.audit` records security decisions); query
-  latency is stored in `query_metrics`. No telemetry leaves your infrastructure.
+  latency is stored in `query_metrics` and surfaced by `webmind status` and the metrics endpoint. No telemetry
+  leaves your infrastructure.
 - **Reverse proxy:** `webmind serve --proxy-headers` with `FORWARDED_ALLOW_IPS` set to the
   proxy address; disable response buffering for `/v1/chat/stream`.
 
@@ -103,8 +132,10 @@ webmind migrate             # apply: one transaction, all pending revisions or n
 1. Stop WebMind.
 2. Install the new version.
 3. Run `webmind migrate --status` and `webmind migrate --sql`.
-4. Back up, then run `webmind migrate`.
-5. Start WebMind and run `webmind doctor`.
+4. Run `webmind backup <dir>`, then `webmind migrate`.
+5. Start WebMind and run `webmind status` (and `webmind doctor`).
+
+**Rolling back:** there are no downgrades. Stop WebMind, install the previous version and restore the backup from step 4: `webmind restore <dir> --force` on SQLite, the manual `pg_restore` workflow above on PostgreSQL.
 
 **Safety properties:**
 - **Backups:** for a file-based SQLite database with pending migrations, `webmind migrate` first writes a copy next to it (`webmind.db.<revision>.<UTC time>.bak`, via the SQLite backup API). `--no-backup` skips it. On PostgreSQL, take a `pg_dump` yourself.

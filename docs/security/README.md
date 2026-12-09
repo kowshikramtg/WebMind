@@ -105,7 +105,7 @@ webmind auth verify --token-file token.txt       # the canonical principal a tok
 webmind policy explain --token "$(cat token.txt)" --resource handbook.html   # what that principal may do
 ```
 
-## Known limitations (0.1.0)
+## Known limitations
 
 - Rate limiting is in-memory and per process.
 - Anonymous visitors share the public corpus; a conversation id is unguessable but anonymous

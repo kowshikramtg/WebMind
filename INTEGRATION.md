@@ -489,7 +489,7 @@ Docker Compose service next to your app:
 
 ```yaml
   webmind:
-    image: webmind:0.1.0                     # built from this repository's Dockerfile
+    image: webmind:0.2.0                     # built from this repository's Dockerfile
     env_file: ./webmind/.env
     volumes:
       - ./webmind/webmind.yaml:/app/config/webmind.yaml:ro

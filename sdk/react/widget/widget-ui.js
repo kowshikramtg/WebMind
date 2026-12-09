@@ -19,6 +19,9 @@ if (WM_SCRIPT) {
   const streaming = attr("data-streaming", "true") !== "false";
   let conversationId = null;
   let busy = false;
+  let inflight = null; // AbortController of the answer being generated
+  let me = null;
+  let view = "chat";
 
   // ------------------------------------------------------------------ tiny DOM helpers
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -58,7 +61,10 @@ if (WM_SCRIPT) {
   const log = h("div", { class: "wm-log", role: "log", "aria-live": "polite" });
   const input = h("textarea", { class: "wm-input", rows: 1, maxlength: 4000, placeholder: "Ask a question", "aria-label": "Your question" });
   const sendBtn = h("button", { class: "wm-send", type: "submit", "aria-label": "Send", disabled: true }, [icon("send", 16)]);
-  const newBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "New conversation", title: "New conversation", hidden: true, onclick: () => resetConversation() }, [icon("compose")]);
+  const newBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "New conversation", title: "New conversation", hidden: true, onclick: () => { resetConversation(); setView("chat"); } }, [icon("compose")]);
+  const searchBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Search", title: "Search", "aria-pressed": "false", onclick: () => setView(view === "search" ? "chat" : "search") }, [icon("search")]);
+  const histBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Conversation history", title: "History", "aria-pressed": "false", hidden: true, onclick: () => setView(view === "history" ? "chat" : "history") }, [icon("history")]);
+  const sideBody = h("div", { class: "wm-panel-body", hidden: true });
   const closeBtn = h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Close", title: "Close", onclick: () => setOpen(false) }, [icon("close")]);
   const form = h("form", { class: "wm-composer" }, [h("div", { class: "wm-field" }, [input, sendBtn])]);
   const chat = h("section", { class: "wm-chat", "aria-label": title }, [
@@ -67,8 +73,9 @@ if (WM_SCRIPT) {
         h("div", { class: "wm-avatar" }, [icon("sparkle", 18)]),
         h("div", { style: "min-width:0" }, [h("div", { class: "wm-title", text: title }), subEl]),
       ]),
-      h("div", { class: "wm-header-actions" }, [newBtn, closeBtn]),
+      h("div", { class: "wm-header-actions" }, [searchBtn, histBtn, newBtn, closeBtn]),
     ]),
+    sideBody,
     log,
     form,
   ]);
@@ -388,9 +395,11 @@ if (WM_SCRIPT) {
   }
 
   // ---------------------------------------------------------------- who am I
-  function showIdentity(me) {
+  function showIdentity(who) {
+    me = who;
     subEl.replaceChildren();
     if (subtitleAttr) return void subEl.append(h("span", { class: "wm-sub-text", text: subtitleAttr }));
+    histBtn.hidden = !(me && me.authenticated);
     if (!me) return void subEl.append(h("span", { class: "wm-sub-text", text: "Answers cite their sources" }));
     const label = me.authenticated ? "Signed in as " + me.user_id + (me.roles.length ? " · " + me.roles.join(", ") : "") : "Public visitor";
     subEl.append(h("span", { class: "wm-dot" + (me.authenticated ? " wm-on" : "") }), h("span", { class: "wm-sub-text", text: label }));
@@ -420,39 +429,29 @@ if (WM_SCRIPT) {
   const authHeaders = (token) => Object.assign({ "Content-Type": "application/json" }, token ? { Authorization: "Bearer " + token } : {});
   const httpError = (r) => new Error(r.status === 429 ? "Too many requests, please wait a minute." : "The assistant is unavailable (" + r.status + ").");
 
-  async function chatOnce(question, token) {
-    const r = await fetch(endpoint + "/v1/chat", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }) });
+  async function chatOnce(question, token, signal) {
+    const r = await fetch(endpoint + "/v1/chat", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }), signal });
     if (!r.ok) throw httpError(r);
     return r.json();
   }
-  async function chatStream(question, token, onToken) {
-    const r = await fetch(endpoint + "/v1/chat/stream", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }) });
-    if (!r.ok || !r.body) {
-      if (r.status === 401 || r.status === 429) throw httpError(r);
-      return chatOnce(question, token); // streaming unavailable: fall back to a single response
+  /** One streamed turn -> a TurnOutcome (see core/stream): done, stopped or failed. */
+  async function chatStream(question, token, handlers, signal) {
+    let r;
+    try {
+      r = await fetch(endpoint + "/v1/chat/stream", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ message: question, conversation_id: conversationId }), signal });
+    } catch (e) {
+      return consumeTurn((async function* () { throw e; })(), handlers, signal);
     }
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    let final = null;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf("\n\n")) !== -1) {
-        const block = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
-        if (!data) continue;
-        const ev = JSON.parse(data);
-        if (ev.type === "token") onToken(ev.text);
-        else if (ev.type === "final") final = ev.response;
-        else if (ev.type === "error") throw new Error("The assistant ran into a problem. Please try again.");
+    if (!r.ok || !r.body) {
+      if (r.status === 401 || r.status === 429) return { kind: "failed", message: httpError(r).message, partial: "", conversationId: null, interrupted: false };
+      try {
+        const res = await chatOnce(question, token, signal); // streaming unavailable: fall back to a single response
+        return { kind: "done", response: res, conversationId: res.conversation_id || null };
+      } catch (e) {
+        return consumeTurn((async function* () { throw e; })(), handlers, signal);
       }
     }
-    if (!final) throw new Error("The response was interrupted. Please try again.");
-    return final;
+    return consumeTurn(readEvents(r.body), handlers, signal);
   }
   async function downloadExport(ref, note) {
     try {
@@ -478,8 +477,8 @@ if (WM_SCRIPT) {
     ]);
     log.append(emptyEl);
   }
-  function resetConversation() {
-    if (busy) return;
+  function resetConversation(force) {
+    if (busy && !force) return;
     conversationId = null;
     log.replaceChildren();
     newBtn.hidden = true;
@@ -490,8 +489,9 @@ if (WM_SCRIPT) {
   async function send(question) {
     const q = question.trim();
     if (!q || busy) return;
-    busy = true;
-    sendBtn.disabled = true;
+    setBusy(true);
+    const ctl = new AbortController();
+    inflight = ctl;
     input.value = "";
     input.style.height = "auto";
     if (emptyEl) {
@@ -505,29 +505,41 @@ if (WM_SCRIPT) {
     log.append(h("article", { class: "wm-turn" }, [h("div", { class: "wm-row wm-user" }, [h("div", { class: "wm-bubble", text: q })]), h("div", { class: "wm-row wm-assistant" }, [stack])]));
     toBottom();
 
+    const failWith = (message, partial, retry) => {
+      bubbleHost.classList.remove("wm-caret");
+      bubbleHost.classList.remove("wm-error");
+      bubbleHost.removeAttribute("role");
+      if (partial) {
+        renderRich(bubbleHost, partial);
+        bubbleHost.classList.add("wm-partial");
+      } else bubbleHost.remove();
+      const note = h("div", { class: retry === "error" ? "wm-bubble wm-error" : "wm-note", role: retry === "error" ? "alert" : "status" }, [
+        document.createTextNode(message + (retry === "error" && partial ? " What was written above is incomplete and has no sources." : "")),
+        h("button", { class: "wm-retry", type: "button", text: retry === "error" ? "Try again" : "Ask again", onclick: () => send(q) }),
+      ]);
+      stack.append(note);
+    };
     try {
       const token = await getToken();
-      let partial = "";
-      const onToken = (t) => {
-        partial += t;
+      const onPartial = (partial) => {
         bubbleHost.classList.add("wm-caret");
         renderRich(bubbleHost, partial);
         toBottom();
       };
-      const res = streaming ? await chatStream(q, token, onToken) : await chatOnce(q, token);
-      conversationId = res.conversation_id || conversationId;
-      renderFinal(res, q, stack, bubbleHost);
+      let outcome;
+      if (streaming) outcome = await chatStream(q, token, { onPartial, onConversation: (id) => { conversationId = id; } }, ctl.signal);
+      else outcome = { kind: "done", response: await chatOnce(q, token, ctl.signal) };
+      if (outcome.kind === "done") {
+        conversationId = outcome.response.conversation_id || conversationId;
+        renderFinal(outcome.response, q, stack, bubbleHost);
+      } else if (outcome.kind === "stopped") failWith("Stopped.", outcome.partial, "stopped");
+      else failWith(outcome.message, outcome.partial, "error");
     } catch (err) {
-      bubbleHost.classList.remove("wm-caret");
-      bubbleHost.classList.add("wm-error");
-      bubbleHost.setAttribute("role", "alert");
-      bubbleHost.replaceChildren(
-        document.createTextNode(err && err.message ? err.message : "Something went wrong."),
-        h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: () => send(q) }),
-      );
+      if (ctl.signal.aborted) failWith("Stopped.", "", "stopped");
+      else failWith(err && err.message ? err.message : "Something went wrong.", "", "error");
     } finally {
-      busy = false;
-      sendBtn.disabled = !input.value.trim();
+      inflight = null;
+      setBusy(false);
       toBottom();
     }
   }
@@ -554,17 +566,181 @@ if (WM_SCRIPT) {
     stack.append(actionsEl(ctx, stack));
   }
 
+  // ------------------------------------------------------------- search and history views
+  function setView(next) {
+    view = next;
+    const chatView = next === "chat";
+    log.hidden = !chatView;
+    form.hidden = !chatView;
+    sideBody.hidden = chatView;
+    searchBtn.setAttribute("aria-pressed", String(next === "search"));
+    histBtn.setAttribute("aria-pressed", String(next === "history"));
+    searchBtn.classList.toggle("wm-active", next === "search");
+    histBtn.classList.toggle("wm-active", next === "history");
+    sideBody.replaceChildren();
+    if (next === "search") renderSearch();
+    else if (next === "history") renderHistory();
+    else input.focus({ preventScroll: true });
+  }
+  const hint = (text) => h("p", { class: "wm-hint", text });
+  const clipText = (s, n) => (s.length > n ? s.slice(0, n).replace(/\s+\S*$/, "") + "…" : s);
+
+  function renderSearch() {
+    const field = h("input", { type: "search", class: "wm-search-input", "aria-label": "Search", placeholder: "Search the content you can access", maxlength: 500 });
+    const go = h("button", { type: "submit", class: "wm-send", "aria-label": "Run search", disabled: true }, [icon("search", 16)]);
+    const out = h("div", { "aria-live": "polite" }, [hint("Find the pages and passages behind an answer. Results only include content you are allowed to see.")]);
+    let ctl = null;
+    field.addEventListener("input", () => (go.disabled = !field.value.trim()));
+    const run = async (q) => {
+      if (ctl) ctl.abort();
+      const mine = (ctl = new AbortController());
+      out.replaceChildren(hint("Searching…"));
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/search", { method: "POST", headers: authHeaders(token), body: JSON.stringify({ query: q, top_k: 8 }), signal: mine.signal });
+        if (!r.ok) throw Object.assign(new Error("search"), { status: r.status });
+        const results = (await r.json()).results || [];
+        if (mine.signal.aborted) return;
+        if (!results.length) return void out.replaceChildren(hint("No results for “" + q + "”. Try different words, or ask the assistant."));
+        out.replaceChildren(
+          hint(results.length + (results.length === 1 ? " result" : " results") + " for “" + q + "”"),
+          h("ul", { class: "wm-list wm-results", "aria-label": "Search results" }, results.map((x) => {
+            const href = safeHttpUrl(x.anchor_url || x.url);
+            const title = x.title || href || "Source";
+            const when = ((x.freshness && x.freshness.last_synced_at) || "").slice(0, 10);
+            const meta = [];
+            if (when) meta.push(h("span", { text: "Indexed " + when }));
+            if (href) meta.push(h("a", { href, target: "_blank", rel: "noopener noreferrer", text: "Open source ↗" }));
+            meta.push(h("button", { class: "wm-retry", type: "button", text: "Ask about this", onclick: () => { setView("chat"); send("Tell me about " + (x.heading && x.heading !== x.title ? x.heading + " in " : "") + title); } }));
+            return h("li", { class: "wm-result" }, [
+              h("div", { class: "wm-result-title", text: title }),
+              x.heading && x.heading !== x.title ? h("div", { class: "wm-source-section", text: x.heading }) : null,
+              h("blockquote", { class: "wm-quote", text: clipText(x.text || "", 320) }),
+              h("div", { class: "wm-source-meta" }, meta),
+            ]);
+          })),
+        );
+      } catch (e) {
+        if (mine.signal.aborted) return;
+        out.replaceChildren(h("div", { class: "wm-note", role: "alert" }, [document.createTextNode(e && e.status === 403 ? "You do not have access to search this content. " : "Search is unavailable right now. "), h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: () => run(q) })]));
+      }
+    };
+    const form2 = h("form", { role: "search", class: "wm-search-form", onsubmit: (e) => { e.preventDefault(); const q = field.value.trim(); if (q) run(q); } }, [field, go]);
+    sideBody.append(form2, out);
+    field.focus({ preventScroll: true });
+  }
+
+  async function renderHistory() {
+    const list = h("div", { "aria-busy": "true" }, [hint("Loading…")]);
+    sideBody.append(h("h2", { class: "wm-panel-title", text: "Your conversations" }), list);
+    const failed = (text, retry) => list.replaceChildren(h("div", { class: "wm-note", role: "alert" }, [document.createTextNode(text + " "), h("button", { class: "wm-retry", type: "button", text: "Try again", onclick: retry })]));
+    const load = async () => {
+      list.setAttribute("aria-busy", "true");
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/conversations", { headers: authHeaders(token) });
+        if (!r.ok) throw new Error("x");
+        const items = (await r.json()).items || [];
+        list.setAttribute("aria-busy", "false");
+        if (!items.length) return void list.replaceChildren(hint("No saved conversations yet. Ask a question and it will appear here."));
+        list.replaceChildren(h("ul", { class: "wm-list", "aria-label": "Saved conversations" }, items.map((c) => historyRow(c, load))));
+      } catch (e) {
+        list.setAttribute("aria-busy", "false");
+        failed("Your conversations could not be loaded.", load);
+      }
+    };
+    load();
+  }
+  function historyRow(c, reload) {
+    const li = h("li", { class: "wm-list-item" + (c.id === conversationId ? " wm-current" : "") });
+    const draw = (confirming) => {
+      const main = h("button", { class: "wm-list-main", type: "button", onclick: () => openConversation(c.id) }, [
+        h("span", { class: "wm-list-title", text: c.title || "Conversation" }),
+        h("span", { class: "wm-list-meta", text: relativeTime(c.updated_at) }),
+      ]);
+      const tail = confirming
+        ? h("span", { class: "wm-confirm", role: "group", "aria-label": "Delete this conversation?" }, [
+            h("button", { class: "wm-btn-sm wm-danger", type: "button", text: "Delete", onclick: () => remove() }),
+            h("button", { class: "wm-btn-sm", type: "button", text: "Keep", onclick: () => draw(false) }),
+          ])
+        : h("button", { class: "wm-icon-btn", type: "button", "aria-label": "Delete conversation: " + (c.title || "Conversation"), onclick: () => draw(true) }, [icon("trash", 15)]);
+      li.replaceChildren(main, tail);
+    };
+    async function remove() {
+      try {
+        const token = await getToken();
+        const r = await fetch(endpoint + "/v1/conversations/" + encodeURIComponent(c.id), { method: "DELETE", headers: authHeaders(token) });
+        if (!r.ok && r.status !== 404) throw new Error("x");
+        if (conversationId === c.id) resetConversation(true);
+        reload();
+      } catch (e) {
+        draw(false);
+        li.append(h("div", { class: "wm-note", role: "alert", text: "The conversation could not be deleted." }));
+      }
+    }
+    draw(false);
+    return li;
+  }
+  async function openConversation(id) {
+    if (busy) return;
+    try {
+      const token = await getToken();
+      const r = await fetch(endpoint + "/v1/conversations/" + encodeURIComponent(id), { headers: authHeaders(token) });
+      if (!r.ok) throw new Error("x");
+      const conv = await r.json();
+      resetConversation(true);
+      conversationId = conv.id;
+      if (emptyEl) {
+        emptyEl.remove();
+        emptyEl = null;
+      }
+      newBtn.hidden = false;
+      for (const rt of restoreTurns(conv)) {
+        const bubbleHost = h("div", { class: "wm-bubble" + (rt.withheld ? " wm-withheld" : "") });
+        const stack = h("div", { class: "wm-stack" }, [bubbleHost]);
+        log.append(h("article", { class: "wm-turn" }, [h("div", { class: "wm-row wm-user" }, [h("div", { class: "wm-bubble", text: rt.question })]), h("div", { class: "wm-row wm-assistant" }, [stack])]));
+        if (rt.answer === null) continue;
+        const res = { answer: rt.answer, intent: rt.intent, conversation_id: rt.conversationId, citations: rt.citations, navigation: rt.navigation, tools: [], warnings: [] };
+        if (rt.withheld || rt.interrupted) {
+          renderRich(bubbleHost, res.answer);
+          if (rt.interrupted) stack.append(h("div", { class: "wm-note", role: "status", text: "This answer was cut short and has no sources." }));
+        } else renderFinal(res, rt.question, stack, bubbleHost);
+      }
+      setView("chat");
+      toBottom();
+    } catch (e) {
+      sideBody.append(h("div", { class: "wm-note", role: "alert", text: "The conversation could not be opened." }));
+    }
+  }
+
   // -------------------------------------------------------------------- composer
   const syncSend = () => {
-    sendBtn.disabled = busy || !input.value.trim();
+    sendBtn.disabled = !busy && !input.value.trim();
   };
+  /** While an answer is being generated the send button becomes Stop. */
+  function setBusy(on) {
+    busy = on;
+    sendBtn.replaceChildren(icon(on ? "stop" : "send", 16));
+    sendBtn.type = on ? "button" : "submit";
+    sendBtn.classList.toggle("wm-stop", on);
+    sendBtn.setAttribute("aria-label", on ? "Stop generating" : "Send");
+    sendBtn.title = on ? "Stop (Esc)" : "";
+    syncSend();
+  }
+  sendBtn.addEventListener("click", () => {
+    if (busy && inflight) inflight.abort();
+  });
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 120) + "px";
     syncSend();
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Escape" && busy && inflight) {
+      e.preventDefault();
+      e.stopPropagation(); // stop the answer; do not also close the panel
+      inflight.abort();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send(input.value);
     }

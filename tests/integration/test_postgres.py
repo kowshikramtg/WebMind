@@ -136,7 +136,7 @@ async def test_governance_v2_on_postgresql(demo_dir, pg_schema):
         with rt.db.engine.connect() as conn:
             assert (
                 conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-                == "0003_resource_native_metadata"
+                == "0004_conversation_message_meta"
             )
         with rt.db.session() as s:
             assert s.query(Resource).filter(Resource.native.is_(None)).count() == 0  # JSON column populated on PG
@@ -190,7 +190,7 @@ async def test_tenant_governance_on_postgresql(demo_dir, pg_schema):
         with rt.db.engine.connect() as conn:  # G3 is configuration only: the schema stays at G2's head
             assert (
                 conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-                == "0003_resource_native_metadata"
+                == "0004_conversation_message_meta"
             )
         root, gus = who(rt, "root", ["admin"]), who(rt, "gus", ["editor"], tenant="globex")
         assert all(not v.startswith("globex_docs:") for v in _visible(rt, root))
@@ -238,7 +238,7 @@ async def test_identity_providers_on_postgresql(demo_dir, pg_schema):
         with rt.db.engine.connect() as conn:
             assert (
                 conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-                == "0003_resource_native_metadata"
+                == "0004_conversation_message_meta"
             )
         d = rt.identity.verify(LUMEN_KEY.sign(lumen_claims(roles=["admin"])))
         g = rt.identity.verify(GLOBEX_KEY.sign(globex_claims(roles=["gx-editor"])))
@@ -246,5 +246,43 @@ async def test_identity_providers_on_postgresql(demo_dir, pg_schema):
         dv, gv = _visible(rt, d), _visible(rt, g)
         assert dv and gv and not any(v.startswith("globex_docs:") for v in dv)
         assert all(v.startswith("globex_docs:") for v in gv)
+    finally:
+        await rt.close()
+
+
+async def test_conversation_history_on_postgresql(demo_dir, pg_schema):
+    """Migration 0004's JSON column on PostgreSQL: stored citations round-trip, are re-authorized on read, and
+    deletion removes the messages."""
+    from sqlalchemy import func, select, update
+
+    from webmind.storage.models import ConversationMessage
+
+    data = demo_config_dict(demo_dir)
+    data["database"] = {"url": _url_with_schema(pg_schema)}
+    rt = WebMindRuntime(config_from_dict(data, base_dir=demo_dir), llm=False, reranker=False)
+    await rt.initialize()
+    try:
+        await rt.sync()
+        staff = rt.policy.build_principal(tenant_id="default", user_id="emp-1", roles=["employee"], authenticated=True)
+        resp = await rt.orchestrator.chat(staff, "What is the leave policy for staff?")
+        assert resp.citations
+        hist = rt.orchestrator.history
+        conv = hist.get(staff, resp.conversation_id)
+        assert conv["messages"][1]["citations"][0]["resource_id"] == resp.citations[0].resource_id
+        downgraded = rt.policy.build_principal(
+            tenant_id="default", user_id="emp-1", roles=["public"], authenticated=True
+        )
+        withheld = hist.get(downgraded, resp.conversation_id)["messages"][1]
+        assert withheld["withheld"] and withheld["citations"] == []
+        other_tenant = rt.policy.build_principal(
+            tenant_id="acme", user_id="emp-1", roles=["employee"], authenticated=True
+        )
+        assert hist.get(other_tenant, resp.conversation_id) is None and hist.list(other_tenant) == []
+        with rt.db.session() as s:
+            s.execute(update(ConversationMessage).values(meta=None))  # rows written before 0004
+        assert hist.get(staff, resp.conversation_id)["messages"][1]["citations"] == []
+        assert hist.delete(staff, resp.conversation_id) is True
+        with rt.db.session() as s:
+            assert s.execute(select(func.count()).select_from(ConversationMessage)).scalar() == 0
     finally:
         await rt.close()

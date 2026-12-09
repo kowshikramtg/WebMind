@@ -38,3 +38,23 @@ async def test_async_client_roundtrip(runtime):
 def test_sign_user_token_requires_user():
     with pytest.raises(ValueError):
         sign_user_token(JWT_SECRET, user_id="")
+
+
+async def test_client_conversation_history(runtime):
+    transport = httpx.ASGITransport(app=create_app(runtime=runtime))
+    mine = sign_user_token(JWT_SECRET, user_id="m1", roles=["manager"])
+    other = sign_user_token(JWT_SECRET, user_id="m2", roles=["manager"])
+    async with AsyncWebMindClient("http://wm", token=mine, transport=transport) as wm:
+        first = await wm.chat("What are the tuition fees?")
+        saved = await wm.conversations()
+        assert [c["id"] for c in saved] == [first["conversation_id"]]
+        convo = await wm.conversation(first["conversation_id"])
+        assert [m["role"] for m in convo["messages"]] == ["user", "assistant"]
+    async with AsyncWebMindClient("http://wm", token=other, transport=transport) as wm:
+        with pytest.raises(WebMindAPIError) as exc:  # someone else's conversation looks like a missing one
+            await wm.conversation(first["conversation_id"])
+        assert exc.value.status_code == 404
+        assert await wm.conversations() == []
+    async with AsyncWebMindClient("http://wm", token=mine, transport=transport) as wm:
+        await wm.delete_conversation(first["conversation_id"])
+        assert await wm.conversations() == []
