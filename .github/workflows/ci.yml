@@ -43,16 +43,19 @@ jobs:
       # Filesystem tests that need symlinks, junctions or named pipes fail (instead of skipping) when the capability
       # is missing on these runners, so platform coverage cannot disappear silently.
       - name: Security gate
-        run: pytest -m security -q
+        run: pytest -m security -q --junitxml=security-report.xml
         env:
           WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
+      # Runs even when the gate failed, so one run shows every failure and report.xml always exists for the coverage
+      # gate. A failed gate still fails the job; nothing here can turn it green.
       - name: Full test suite
+        if: ${{ !cancelled() }}
         run: pytest -q -rs --junitxml=report.xml
         env:
           WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
-      - name: Platform coverage (the filesystem tests required on this OS must have run)
-        if: always()
-        run: python .github/scripts/check_platform_coverage.py report.xml
+      - name: Failed tests and platform coverage (the filesystem tests required on this OS must have run)
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_platform_coverage.py report.xml security-report.xml
 
   postgres:
     runs-on: ubuntu-latest
@@ -75,9 +78,12 @@ jobs:
       - run: pip install -e ".[dev,postgres]"
       # The whole suite, not only the postgres-marked tests: every test that is parametrized over the metadata
       # database (sync leases, reliability, connectors) runs against PostgreSQL here.
-      - run: pytest -q -rs
+      - run: pytest -q -rs --junitxml=report.xml
         env:
           WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
+      - name: Failed tests and platform coverage
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_platform_coverage.py report.xml
 
   postgres-windows:
     # PostgreSQL + pgvector on Windows from conda-forge (the GitHub Windows image ships PostgreSQL without pgvector).
@@ -104,8 +110,8 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector" postgres
       - run: pip install -e ".[dev,postgres]"
       - run: pytest -q -rs --junitxml=report.xml
-      - name: Platform coverage
-        if: always()
+      - name: Failed tests and platform coverage
+        if: ${{ !cancelled() }}
         run: python .github/scripts/check_platform_coverage.py report.xml
       - name: PostgreSQL log
         if: failure()
