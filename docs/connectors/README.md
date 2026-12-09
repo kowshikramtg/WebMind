@@ -65,7 +65,7 @@ Capabilities describe the type to operators. The engine's behaviour follows from
 | Type | Lists | Change detection | Deletions | Notes |
 | --- | --- | --- | --- | --- |
 | `website` | Sitemap and links, same host, robots.txt | ETag / Last-Modified (HTTP 304) | Confirmed per URL (404/410) | SSRF-guarded client, validated redirects, no proxies; see configuration.md |
-| `filesystem` | Glob patterns under `path`: PDF, DOCX, XLSX, PPTX, Markdown, TXT, HTML | mtime/size, then content hash | Full listing (never from an incomplete one); mass-deletion guard | No traversal or symlink/junction escapes, hidden files skipped; see [File repository connector](files.md) |
+| `filesystem` | Glob patterns under `path`: PDF, DOCX, XLSX, PPTX, Markdown, TXT, HTML | mtime/size, then content hash | Full listing (never from an incomplete one); mass-deletion guard | No traversal or symlink/junction escapes (race-free open), pipes/devices never opened, hidden files skipped; see [File repository connector](files.md) |
 | `database` | Rows of configured tables (keyset pagination) | Row hash; optional `updated` watermark | Full listing (incremental syncs defer them) | Read-only connection, no SQL text from configuration |
 | `rest` | Records of configured JSON endpoints (page, offset, cursor or link pagination) | Record hash; optional `since_param` + `updated` watermark | Complete full listings only (incremental syncs defer them) | Guarded client, API-host-only requests, bounded retries; see [REST API connector](#rest-api-connector) |
 

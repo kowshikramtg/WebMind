@@ -109,16 +109,49 @@ The configured directory is the boundary. Whatever a file name, a symbolic link,
 document says:
 
 - paths with `..`, absolute paths, drive letters or null bytes are refused (targeted syncs from webhooks included);
-- a path is opened only after it is resolved, and only if the result is inside the root and is not hidden or excluded;
-- symbolic links are followed only for **files** whose target stays inside the root and is itself eligible; directory
-  links, junctions and mount points are **never traversed** (no escapes, no loops, no duplicates);
-- only regular files are opened (never pipes or devices); large listings are bounded (200,000 files);
+- **a file is opened race-free, not "checked, then opened"** (V2.5). Nothing is validated by name and opened later:
+  - *Linux, macOS, BSD:* the path is walked one component at a time through directory descriptors with `O_NOFOLLOW`.
+    A directory or file swapped for a link after it was looked at is refused by the kernel instead of followed. Symbolic
+    links are resolved by WebMind itself, never by the kernel, and `..` is applied to its own stack, so no link can
+    climb out of the root, not even a link that leaves and re-enters it;
+  - *Windows:* the file is opened first and the **opened handle** is validated: its final path (junctions, symlinks and
+    8.3 short names all show up there) must be inside the root, and it must be a disk file. Device names (`NUL`, `CON`,
+    `COM1`...), alternate data streams (`a.md:stream`), reserved characters and trailing dots or spaces are refused
+    before anything is opened;
+  - in both cases the opened object must be a regular file, and the rules (hidden, excluded) are applied to where the
+    file really is, so a link into `.git/` or an excluded folder reads nothing;
+- symbolic links are followed only for **files** whose target stays inside the root and is itself eligible
+  (`follow_symlinks: false` refuses any path through a link, also for webhook URIs); directory links, junctions and
+  mount points are **never traversed** (no escapes, no loops, no duplicates);
+- named pipes, sockets and devices are never opened (a pipe cannot block a sync); files that are cloud placeholders
+  (OneDrive "online only") are reported as unreadable instead of being downloaded, and the index keeps what it has;
+- large listings are bounded (200,000 files); a file larger than the limit is refused before and while it is read;
 - `ingestion.file_roots` can confine every filesystem source to approved directories, checked at validation and again
   at sync time.
 
-Limits: the check happens at open time, so a symlink swapped in the microseconds between resolving and opening is not
-excluded on every platform. If untrusted users can write inside the repository **and** the server runs with access to
-more than the repository, run WebMind under an account that can read only the repository.
+**Concurrent changes.** A file that is deleted, renamed, replaced by a directory or a pipe, or modified while a sync
+runs is never read from anywhere but its place in the repository. A read is a consistent snapshot (size and
+modification time are compared before and after; one retry, then the file is reported as changed and the indexed
+version is kept). A directory that is renamed, removed or swapped for a link *while it is being scanned* makes the
+listing **incomplete**: absence proves nothing, so nothing is deleted on its evidence. Each file below it is then
+checked individually and removed only if it is provably gone or no longer eligible; anything unreadable is kept.
+
+**Names.** Unicode names are used exactly as stored (no normalization): a file's name is its identity, on every
+platform. On Windows, names are matched case-insensitively and the real (on-disk) path is the identity, so an 8.3 short
+name, a junction route or a different case can never create a second resource for the same file.
+
+Limits:
+
+- A directory *listing* on Windows cannot be made race-free the way a read is (there is no `openat`): a folder swapped
+  for a junction between two steps of a scan can make the scan list file **names and sizes** from outside the root. It
+  can never read their content, because every read is validated on its opened handle and refused. The names it lists
+  are then reported as errors for that sync, not indexed.
+- A hung network mount can block a read in the operating system. Each read is bounded by the sync's fetch timeout and
+  the sync carries on, but the blocked thread stays occupied until the mount answers.
+- Mount points *inside* the repository are walked like directories (bind mounts of other trees included). If
+  untrusted users can create mounts inside the repository, restrict that.
+- If untrusted users can write inside the repository **and** the server runs with access to more than the repository,
+  run WebMind under an account that can read only the repository.
 
 ## Access: paths, names and content never grant anything
 

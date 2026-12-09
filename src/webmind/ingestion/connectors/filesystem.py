@@ -26,6 +26,7 @@ import asyncio
 import os
 import re
 import stat as stat_mod
+import types
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -44,6 +45,15 @@ from webmind.ingestion.connectors.base import (
     SourceConnector,
 )
 from webmind.ingestion.connectors.boundary import uri_problem
+from webmind.ingestion.connectors.safe_open import (
+    FileMissing,
+    FileRejected,
+    FileUnreadable,
+    component_problem,
+    open_regular,
+    posix_supported,
+    split_untrusted,
+)
 from webmind.ingestion.parsers import detect_kind, parser_available
 
 MAX_FILES = 200_000  # listing bound: a source with more files is a configuration problem, not a sync
@@ -103,20 +113,8 @@ class FileRead:
     size: int
 
 
-class FileMissing(Exception):
-    """The file is definitively not there."""
-
-
-class FileRejected(Exception):
-    """The path is outside the repository or not a regular file: never read."""
-
-
 class FileExcluded(FileRejected):
     """Inside the repository, but a file the rules do not index (hidden, excluded): treated as not there."""
-
-
-class FileUnreadable(Exception):
-    """The file exists but could not be read now (permissions, I/O): the index keeps what it has."""
 
 
 class FileTooLarge(Exception):
@@ -253,65 +251,118 @@ class LocalFileStore:
         out = Listing()
         files: dict[str, FileEntry] = {}
         links: list[tuple[str, Path]] = []
-        stack: list[tuple[str, str]] = [(str(self.root), "")]
-        while stack:
-            directory, prefix = stack.pop()
+        root_fd: int | None = None
+        if posix_supported():
+            # Directories are entered through descriptors opened with O_NOFOLLOW (see `_descend`): a directory that is
+            # swapped for a link while the tree is scanned is refused by the kernel, not followed out of the root.
             try:
-                with os.scandir(directory) as it:
-                    children = sorted(it, key=lambda e: e.name)
+                root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
             except OSError:
                 out.skipped["unreadable_directories"] += 1
                 out.complete = False
-                continue
-            for e in children:
-                rel = prefix + e.name
-                if self._hidden(rel.rsplit("/", 1)[-1]):
-                    out.skipped["hidden_or_temporary"] += 1
-                    continue
-                try:
-                    is_link = e.is_symlink()
-                    is_dir = e.is_dir(follow_symlinks=False)
-                    is_file = e.is_file(follow_symlinks=False)
-                except OSError:
-                    out.skipped["unreadable_entries"] += 1
-                    out.complete = False
-                    continue
-                if is_dir:
-                    # A directory is walked only when it really is where its name says. A symlink, a Windows junction
-                    # or a mount point leads elsewhere: outside the repository (escape), into a hidden or excluded
-                    # folder, or back up the tree (a loop). None of those are followed.
-                    try:
-                        resolved = Path(e.path).resolve()
-                    except OSError:
-                        resolved = None
-                    if resolved is None or not _within(resolved, self.root):
-                        out.skipped["escaping_links"] += 1
-                    elif os.path.normcase(str(resolved)) != os.path.normcase(os.path.abspath(e.path)):
-                        out.skipped["symlinked_directories"] += 1
-                    elif not self._excluded(rel):
-                        stack.append((e.path, rel + "/"))
-                elif is_link:
-                    self._note_link(e, rel, out, links)
-                elif is_file:
-                    self._note_file(rel, e, out, files)
-                else:
-                    out.skipped["special_files"] += 1
-            if len(files) + len(links) > MAX_FILES:
-                raise ConnectorError(
-                    f"the repository has more than {MAX_FILES} eligible files; narrow `patterns`/`exclude` "
-                    "or split it into several sources"
-                )
+                return out
+        try:
+            self._walk(str(self.root), "", root_fd, out, files, links)
+        finally:
+            if root_fd is not None:
+                os.close(root_fd)
         self._resolve_links(links, files, out)
         out.entries = sorted(files.values(), key=lambda f: f.path)
         for f in out.entries:
             out.formats[self._kind(f.path) or "text"] += 1
         return out
 
+    def _walk(
+        self,
+        directory: str,
+        prefix: str,
+        dfd: int | None,
+        out: Listing,
+        files: dict[str, FileEntry],
+        links: list[tuple[str, Path]],
+    ) -> None:
+        try:
+            with os.scandir(directory if dfd is None else dfd) as it:
+                children = sorted(it, key=lambda e: e.name)
+        except OSError:
+            out.skipped["unreadable_directories"] += 1
+            out.complete = False
+            return
+        for e in children:
+            rel = prefix + e.name
+            if self._hidden(e.name):
+                out.skipped["hidden_or_temporary"] += 1
+                continue
+            full = os.path.join(directory, e.name)
+            try:
+                is_link = e.is_symlink()
+                is_dir = e.is_dir(follow_symlinks=False)
+                is_file = e.is_file(follow_symlinks=False)
+            except OSError:
+                out.skipped["unreadable_entries"] += 1
+                out.complete = False
+                continue
+            if is_dir:
+                # A directory is walked only when it really is where its name says. A symlink, a Windows junction
+                # or a mount point leads elsewhere: outside the repository (escape), into a hidden or excluded
+                # folder, or back up the tree (a loop). None of those are followed.
+                try:
+                    resolved = Path(full).resolve()
+                except OSError:
+                    resolved = None
+                if resolved is None or not _within(resolved, self.root):
+                    out.skipped["escaping_links"] += 1
+                elif os.path.normcase(str(resolved)) != os.path.normcase(os.path.abspath(full)):
+                    out.skipped["symlinked_directories"] += 1
+                elif not self._excluded(rel):
+                    self._descend(e.name, full, rel + "/", dfd, out, files, links)
+            elif is_link:
+                self._note_link(types.SimpleNamespace(path=full), rel, out, links)
+            elif is_file:
+                self._note_file(rel, e, out, files)
+            else:
+                out.skipped["special_files"] += 1
+        if len(files) + len(links) > MAX_FILES:
+            raise ConnectorError(
+                f"the repository has more than {MAX_FILES} eligible files; narrow `patterns`/`exclude` "
+                "or split it into several sources"
+            )
+
+    def _descend(
+        self,
+        name: str,
+        full: str,
+        prefix: str,
+        dfd: int | None,
+        out: Listing,
+        files: dict[str, FileEntry],
+        links: list[tuple[str, Path]],
+    ) -> None:
+        if dfd is None:  # Windows: the entry was verified by its resolved path above
+            self._walk(full, prefix, None, out, files, links)
+            return
+        try:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+        except PermissionError:
+            out.skipped["unreadable_directories"] += 1
+            out.complete = False
+            return
+        except OSError:
+            # Renamed, deleted or replaced by a link between listing its parent and entering it. What lies below it
+            # was not seen, so the listing proves nothing about those files.
+            out.skipped["changed_during_scan"] += 1
+            out.complete = False
+            return
+        try:
+            self._walk(full, prefix, child, out, files, links)
+        finally:
+            os.close(child)
+
     def _supported(self, rel: str, out: Listing) -> bool:
         """The rules for a *file*: pattern, excluded, name, supported format (counted when not supported)."""
         if self._excluded(rel) or not any(rx.match(rel) for rx in self._patterns):
             return False
-        if uri_problem(rel) is not None or _surrogates(rel):
+        if uri_problem(rel) is not None or _surrogates(rel) or any(component_problem(p) for p in rel.split("/")):
             out.skipped["unusable_names"] += 1
             return False
         if self._kind(rel) is None:
@@ -370,53 +421,37 @@ class LocalFileStore:
             files[rel] = FileEntry(rel, st.st_size, st.st_mtime_ns)
 
     # ---- reading
-    def _locate(self, path: str) -> Path:
-        """The real location of ``path`` inside the repository, or FileRejected. ``path`` is untrusted."""
-        if not isinstance(path, str) or not path or "\x00" in path:
-            raise FileRejected("path is empty or contains a null byte")
-        norm = path.replace("\\", "/")
-        if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or ".." in norm.split("/"):
-            raise FileRejected("path escapes source root")
-        try:
-            real = (self.root / norm).resolve()
-        except (OSError, RuntimeError, ValueError):
-            raise FileRejected("path cannot be resolved") from None
-        if not _within(real, self.root) or real == self.root:
-            raise FileRejected("path escapes source root")
-        target = real.relative_to(self.root).as_posix()
-        if self._hidden(target) or self._excluded(target):  # a link must not reach what the rules hide
+    def _open(self, path: object) -> int:
+        """An open descriptor of the regular file ``path`` (untrusted) names inside the repository, or a File*
+        exception. Nothing is checked by name and opened later: every directory is entered through a descriptor
+        and the file is validated as the object that was opened (see ``safe_open``)."""
+        norm = path.replace("\\", "/") if isinstance(path, str) else path
+        rel = "/".join(split_untrusted(norm))
+        if self._hidden(rel) or self._excluded(rel):
             raise FileExcluded("path leads to a hidden or excluded file")
-        return real
+        fd, trail = open_regular(self.root, rel, follow_symlinks=self.follow_symlinks)
+        real = "/".join(trail)
+        if self._hidden(real) or self._excluded(real):  # a link must not reach what the rules hide
+            os.close(fd)
+            raise FileExcluded("path leads to a hidden or excluded file")
+        return fd
 
     def validate(self, path: str) -> None:
-        self._locate(path)
+        split_untrusted(path.replace("\\", "/") if isinstance(path, str) else path)
 
     def exists(self, path: str) -> bool | None:
         try:
-            self._locate(path)
-        except FileRejected:
+            fd = self._open(path)
+        except (FileMissing, FileRejected):
             return False
-        probe = self.root / path.replace("\\", "/")
-        try:
-            os.lstat(probe)
-            return True
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        except OSError:
+        except FileUnreadable:
             return None
+        os.close(fd)
+        return True
 
     def read(self, path: str, max_bytes: int, skip_if_hint: str | None = None) -> FileRead:
-        real = self._locate(path)
         for _attempt in (1, 2):
-            try:
-                # Opened by its resolved path, without blocking on pipes and devices.
-                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-                fd = os.open(real, flags)
-            except (FileNotFoundError, NotADirectoryError):
-                raise FileMissing(path) from None
-            except OSError as exc:
-                raise FileUnreadable(f"cannot be opened ({type(exc).__name__})") from None
-            with os.fdopen(fd, "rb") as fh:
+            with os.fdopen(self._open(path), "rb") as fh:
                 before = os.fstat(fh.fileno())
                 if not stat_mod.S_ISREG(before.st_mode):
                     raise FileRejected("not a regular file")
@@ -519,7 +554,11 @@ class FilesystemConnector(SourceConnector):
             checks.append(HealthCheck("unsupported", True, f"not indexed (format not supported): {top}"))
         notable = {k: n for k, n in listing.skipped.items() if n}
         if notable:
-            ok = not (listing.skipped["unreadable_directories"] or listing.skipped["unreadable_entries"])
+            ok = not (
+                listing.skipped["unreadable_directories"]
+                or listing.skipped["unreadable_entries"]
+                or listing.skipped["changed_during_scan"]
+            )
             detail = ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(notable.items()))
             checks.append(HealthCheck("skipped", ok, detail))
         loose = [r.pattern for r in self.cfg.path_rules if not r.pattern.startswith("^")]

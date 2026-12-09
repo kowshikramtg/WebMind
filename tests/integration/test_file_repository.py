@@ -24,6 +24,8 @@ import pytest
 import yaml
 from sqlalchemy import func, select
 from tests.integration.test_integration_platform import active, cfg_dict, make, visible, who
+from tests.platform_support import symlink as symlink_or_skip
+from tests.platform_support import unavailable
 
 from webmind.core.config import config_from_dict
 from webmind.core.errors import ConfigurationError
@@ -239,10 +241,7 @@ async def test_fetch_distinguishes_escape_attempts_from_files_that_are_simply_no
 
 
 def _symlink(link: Path, target: Path) -> None:
-    try:
-        os.symlink(target, link, target_is_directory=target.is_dir())
-    except (OSError, NotImplementedError):
-        pytest.skip("this account cannot create symbolic links")
+    symlink_or_skip(link, target)
 
 
 def test_symlinks_inside_are_indexed_once_and_escapes_are_never_followed(tmp_path):
@@ -322,7 +321,7 @@ def test_a_windows_junction_to_another_folder_is_not_traversed(tmp_path):
         [CMD, "/c", "mklink", "/J", str(root / "jn"), str(outside)], capture_output=True, text=True, check=False
     )
     if done.returncode != 0:
-        pytest.skip("cannot create a junction here")
+        unavailable("cannot create a junction here")
     (root / ".git").mkdir()
     (root / ".git/config.md").write_text("hidden")
     subprocess.run(  # noqa: S603
@@ -668,8 +667,11 @@ async def test_an_unreadable_folder_never_causes_deletions_beneath_it(demo_dir, 
         (repo / "handbook/remote-work.txt").unlink()  # really gone, in a readable folder
         real = os.scandir
 
+        finance_inode = (repo / "finance").stat().st_ino
+
         def scan(path="."):
-            if Path(path).name == "finance":
+            # directories are scanned through descriptors on POSIX (an int), through paths on Windows
+            if (os.fstat(path).st_ino == finance_inode) if isinstance(path, int) else Path(path).name == "finance":
                 raise PermissionError("denied")
             return real(path)
 

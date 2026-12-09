@@ -40,11 +40,19 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev,langgraph,anthropic]"
-      # Security and data-isolation tests are release-blocking (spec §19.5).
+      # Filesystem tests that need symlinks, junctions or named pipes fail (instead of skipping) when the capability
+      # is missing on these runners, so platform coverage cannot disappear silently.
       - name: Security gate
         run: pytest -m security -q
+        env:
+          WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
       - name: Full test suite
-        run: pytest -q
+        run: pytest -q -rs --junitxml=report.xml
+        env:
+          WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
+      - name: Platform coverage (the filesystem tests required on this OS must have run)
+        if: always()
+        run: python .github/scripts/check_platform_coverage.py report.xml
 
   postgres:
     runs-on: ubuntu-latest
@@ -65,7 +73,43 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev,postgres]"
-      - run: pytest -m postgres -v
+      # The whole suite, not only the postgres-marked tests: every test that is parametrized over the metadata
+      # database (sync leases, reliability, connectors) runs against PostgreSQL here.
+      - run: pytest -q -rs
+        env:
+          WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
+
+  postgres-windows:
+    # PostgreSQL + pgvector on Windows from conda-forge (the GitHub Windows image ships PostgreSQL without pgvector).
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      WEBMIND_TEST_POSTGRES_URL: postgresql+psycopg://postgres@127.0.0.1:5432/postgres
+      WEBMIND_REQUIRE_PLATFORM_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          python-version: "3.12"
+          channels: conda-forge
+          channel-priority: strict
+          activate-environment: pg
+      - name: Install and start PostgreSQL with pgvector
+        run: |
+          conda install -y postgresql=16 pgvector
+          initdb -D "$RUNNER_TEMP/pgdata" -U postgres --auth=trust -E UTF8
+          pg_ctl -D "$RUNNER_TEMP/pgdata" -o "-p 5432" -l "$RUNNER_TEMP/pg.log" -w start
+          psql -h 127.0.0.1 -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector" postgres
+      - run: pip install -e ".[dev,postgres]"
+      - run: pytest -q -rs --junitxml=report.xml
+      - name: Platform coverage
+        if: always()
+        run: python .github/scripts/check_platform_coverage.py report.xml
+      - name: PostgreSQL log
+        if: failure()
+        run: cat "$RUNNER_TEMP/pg.log"
 
   react-sdk:
     runs-on: ubuntu-latest
